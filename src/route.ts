@@ -1,4 +1,4 @@
-import type { TuiPluginApi, TuiRouteDefinition } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi, TuiRouteDefinition } from "@opencode-ai/plugin/v1/tui"
 import type { JSX } from "@opentui/solid"
 import {
   BrowserRenderable,

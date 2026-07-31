@@ -1,129 +1,219 @@
 # @neriousy/opencode-browser
 
-A full-screen Chromium browser for the OpenCode TUI, rendered in terminals with Kitty graphics through
-[`opentui-browser`](https://github.com/neriousy/opentui-browser).
+A Chromium browser tab for the OpenCode V2 TUI. The page is rendered through the Kitty graphics protocol by
+[`opentui-browser`](https://github.com/neriousy/opentui-browser), while mouse, keyboard, hover, links, forms, and scrolling
+remain interactive.
 
-This package is deliberately TUI-only. It exports only `./tui`; it has no OpenCode server plugin, legacy `./server`
-entrypoint, desktop integration, or web-app integration.
+The browser occupies OpenCode's content area without navigating away from the current OpenCode route. Its shared Chrome
+page stays alive when you switch back to a session, so an agent and the user can continue working with the same page.
 
 ## Requirements
 
-- OpenCode `>=1.18.10 <2`. The TUI plugin surface first appeared in the `1.18.4` line; this release is built and tested
-  against the current `1.18.10` API.
-- Bun 1.3+ to build the package, plus Node.js and `npx` to run the two stdio MCP servers.
-- Current stable Google Chrome. Chromium-family browsers may work, but `chrome-devtools-mcp` officially supports Chrome.
-- A local Ghostty terminal session with Kitty graphics support and OpenCode's alternate screen. The v0 browser surface
-  rejects remote renderers and terminal multiplexers.
+- OpenCode V2 `0.0.0-next-16615`, launched as `opencode2`. This package pins the matching beta plugin API.
+- Current stable Google Chrome.
+- A local terminal with Kitty graphics support. Ghostty is the primary tested terminal.
+- Node.js and `npx` for the controller and Chrome DevTools MCP sidecars.
+- Bun 1.3+ only when building this package from source.
 
-There is currently no `@opencode-ai/plugin/v2/tui` entrypoint. The modern TUI API is
-`@opencode-ai/plugin/tui`; this plugin uses its current `api.keymap`, `api.mode`, route, lifecycle, and v2-backed client
-interfaces. It never uses deprecated `api.command`.
+The OpenCode TUI, Chrome, and the OpenCode server must run on the same machine. Remote `opencode attach` sessions are not
+supported because the browser, controller, and DevTools endpoints are bound to loopback. Terminal multiplexers such as
+tmux and screen are not supported by the browser renderer.
 
-## Local development
+## Install OpenCode V2
+
+Install the tested V2 prerelease and allow its postinstall script to download the platform binary:
 
 ```sh
-bun install
-bun run check
+npm install -g @opencode-ai/cli@0.0.0-next-16615 --allow-scripts='@opencode-ai/cli'
+opencode2 --version
 ```
 
-Add the built package directory to a project `.opencode/tui.json` or the global `~/.config/opencode/tui.json`:
+If npm already installed the package but quarantined its postinstall, rebuild that global package once:
+
+```sh
+npm rebuild -g @opencode-ai/cli --allow-scripts='@opencode-ai/cli'
+opencode2 --version
+```
+
+`npm approve-scripts --allow-scripts-pending` inspects the project in the current directory and can list unrelated
+dependencies. The scoped global command above only authorizes the OpenCode CLI package.
+
+The V2 plugin API is still beta. Upgrade OpenCode and this plugin together when a newer compatible package is released.
+
+## Configure the plugin
+
+OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
+`$OPENCODE_CONFIG_DIR/cli.json` when that environment variable is set. Add the published package to `plugins`:
 
 ```json
 {
-  "plugin": [
-    [
-      "/absolute/path/to/opencode-browser",
-      {
-        "url": "http://localhost:3000"
+  "tabs": {
+    "enabled": true,
+    "scope": "global"
+  },
+  "mouse": true,
+  "plugins": [
+    {
+      "package": "@neriousy/opencode-browser@0.2.0",
+      "options": {
+        "url": "https://example.com"
       }
-    ]
+    }
   ]
 }
 ```
 
-For the published package, use `"@neriousy/opencode-browser"` in the same `plugin` array. OpenCode detects its
-`./tui` package export.
+OpenCode resolves the package's `./tui` export, so there is no separate MCP or server-plugin installation step. If no
+options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.2.0"]` form also works.
 
-Supported options are:
+Native session tabs are optional in OpenCode, but enabling them is recommended: the plugin can then keep the Browser
+item beside the session items after you return to OpenCode. Mouse capture defaults to enabled; the explicit `mouse`
+setting above documents the required behavior.
 
-- `url`: initial HTTP(S) URL. Without it, the plugin creates a distinctive, self-contained `data:` welcome page rather
-  than an ambiguous `about:blank` target.
-- `chromeExecutablePath`: explicit Chrome executable.
-- `chromeArgs`: additional launch arguments. Profile and remote-debugging flags remain owned by `opentui-browser`.
-- `nodeCommand` and `npxCommand`: executable overrides for unusual installations.
+Supported plugin options are:
 
-Restart OpenCode after changing the plugin or its options.
+| Option                 | Purpose                                                                    |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `url`                  | Initial HTTP(S) URL. Defaults to a local OpenCode Browser welcome page.    |
+| `chromeExecutablePath` | Explicit Chrome executable path.                                           |
+| `chromeArgs`           | Extra Chrome launch arguments. Profile and debugging flags remain managed. |
+| `nodeCommand`          | Override the `node` executable used by the controller MCP.                 |
+| `npxCommand`           | Override the `npx` executable used to launch Chrome DevTools MCP.          |
 
-Once the package is published, OpenCode can install and add it to the global TUI config directly:
-
-```sh
-opencode plugin @neriousy/opencode-browser --global
-```
-
-Edit `~/.config/opencode/tui.json` afterward if you want to add the options above.
+Restart `opencode2` after changing the package or its options.
 
 ## Use
 
-- `/browser` or the **Open browser** command shows the existing shared page.
-- `Ctrl-L` opens a URL prompt.
-- `Ctrl-Shift-B` returns to the previous OpenCode route.
-- Main-frame navigation from clicks, the controller, or Chrome DevTools immediately shows a small animated loading
-  label in the bottom border; it never covers the page and returns to the shortcut footer when idle.
-- Hiding the route destroys only its `BrowserRenderable`. Chromium and its one page stay alive; a serialized transition
-  prevents a late old-view cleanup from stopping a newly mounted screencast.
+- Run `/browser` or choose **Open browser tab** from the command palette to show the shared page.
+- Run `/browser https://example.com` to navigate and show it in one step.
+- Press `Ctrl-L` in the browser to enter a location.
+- Press `Ctrl-Shift-B`, select **Return to OpenCode**, or click an OpenCode session tab to hide the browser without
+  closing Chrome.
+- Click the Browser item's `×`, or choose **Close browser tab**, to remove the Browser item. `/browser` reopens it with
+  the same shared page.
 
-This is a single full-screen TUI route, not a native OpenCode tab or a Chromium tab strip. The current TUI plugin API
-exposes routes rather than host tabs, so `/browser` swaps to the browser route and `Ctrl-Shift-B` swaps back. The plugin
-owns exactly one Chromium page.
+Clicks, hover states, typing, pasting, page scrolling, and link navigation are forwarded to Chrome. During a main-frame
+navigation, the Browser item shows a busy dot and the browser footer shows an animated loading indicator.
 
-The plugin eagerly launches an isolated, temporary Chrome profile and registers two fixed, process-local MCP servers
-before TUI plugin initialization completes:
+### What “browser tab” means in V2
 
-- `opencode-browser-control`: `show`, `open`, `hide`, and `status` tools for the displayed page.
-- `opencode-browser-devtools`: the official `chrome-devtools-mcp@1.6.0`, connected to the same browser WebSocket with
-  `--experimentalPageIdRouting`, usage statistics disabled, and performance CrUX disabled.
+OpenCode V2's public `ui.tabs` API currently exposes session tabs only; it does not let a plugin register an arbitrary
+native tab. This plugin therefore uses the global app slot to render a composite strip containing the host session tabs
+and a Browser item, with the browser surface layered over the content area.
 
-OpenCode discovers MCP tools for an agent at a turn boundary. A normal agent turn started after TUI startup sees both
-servers immediately; if this plugin is installed or activated during an existing agent turn, use the next agent turn.
+The result behaves like a browser tab for the normal workflow: the current home/session route stays mounted, session
+tabs remain clickable, focus is restored when the browser hides, and changing the host route hides the browser. It is
+not a native session-tab object, so host tab persistence, drag/reorder, session close semantics, and native tab
+shortcuts do not apply to the Browser item. The plugin owns one shared Chromium page, not a Chromium multi-tab strip.
 
-For Chrome DevTools calls:
+## Agent access and Chrome DevTools MCP
 
-1. Use controller `status` or `open` to learn the live `currentUrl` and show the page. `expectedUrl` is only the last
-   controller-requested URL and may be stale after Chrome DevTools navigation.
-2. Call Chrome DevTools `list_pages` and identify the existing **OpenCode Browser** page by `currentUrl`/title.
+Both MCP integrations are registered automatically when the TUI plugin starts:
+
+- `opencode-browser-control` provides `show`, `open`, `hide`, and `status` for the shared browser page.
+- `opencode-browser-devtools` exposes the official `chrome-devtools-mcp@1.6.0` tools against that same Chrome instance.
+
+You do not need to add either server to OpenCode's MCP configuration. The Chrome DevTools MCP package is not copied into
+this npm package: the plugin launches the pinned version with `npx -y`, so its first activation can require network
+access while npm fills its cache.
+
+For reliable agent automation:
+
+1. Call the controller's `status` or `open` tool to get the live `currentUrl` and show the page if needed.
+2. Call Chrome DevTools `list_pages` and find the existing shared page by URL or title.
 3. Pass the numeric `pageId` returned by Chrome DevTools to page-scoped tools.
 
-The controller's `pageTargetId` is the CDP target identity, not the numeric Chrome DevTools MCP `pageId`. Do not pass it
-as `pageId`. In v0, do not call Chrome MCP `new_page` or close the shared page; operate on the existing non-blank page.
+The controller's `pageTargetId` is a CDP target identity, not the numeric DevTools MCP `pageId`. Do not pass it as a
+`pageId`, create another page with `new_page`, or close the shared page. If the plugin becomes active during an existing
+agent turn, start a new turn so OpenCode can refresh the MCP tool catalog.
 
-## Security and lifecycle
+The two MCP names are reserved while the plugin is active. Startup fails instead of replacing another MCP server with
+either name.
 
-Chrome runs with a fresh temporary profile and a DevTools listener bound by `opentui-browser` to `127.0.0.1`. The
-controller is also bound only to `127.0.0.1`, requires a random bearer token passed solely to its stdio sidecar, bounds
-connections/body size/concurrency/time, and accepts only HTTP(S) navigation.
+## Test a local checkout
 
-Remote `opencode attach` sessions are not supported. The browser and controller loopback endpoints live beside the
-local TUI, while MCP processes are launched by the attached OpenCode server; on different machines their `127.0.0.1`
-addresses do not refer to each other. Run the TUI and OpenCode server on the same local host for this plugin.
+Build and verify the package:
 
-Deactivation unregisters the route/keymap layers, disconnects both fixed MCP names, closes the token server, and then
-closes Chrome. OpenCode currently has no dynamic MCP remove endpoint, so `disconnect` can leave disabled entries for the
-two fixed names in process state; reactivation replaces those same names rather than accumulating entries.
+```sh
+cd /Users/neriousy/programming/opencode-browser
+bun install
+bun run check
+```
 
-## Verification and publishing
+For a local V2 test, point `plugins` at the built entry file, not the repository directory:
+
+```json
+{
+  "tabs": {
+    "enabled": true,
+    "scope": "global"
+  },
+  "plugins": [
+    {
+      "package": "/Users/neriousy/programming/opencode-browser/dist/tui.js",
+      "options": {
+        "url": "https://example.com"
+      }
+    }
+  ]
+}
+```
+
+Then launch the V2 TUI from the project you want OpenCode to operate on:
+
+```sh
+cd /absolute/path/to/project
+opencode2
+```
+
+Open the command palette and choose **Plugins** to confirm that `opencode-browser` is active, then run `/browser`.
+Useful manual checks are clicking and hovering a link, quickly reversing scroll direction, following a link while
+watching the loading state, switching to a session tab and back, and asking an agent to call both MCP servers.
+
+For an isolated test, place the same JSON in a temporary directory as `cli.json` and launch with
+`OPENCODE_CONFIG_DIR=/absolute/path/to/that/directory opencode2`. Do not configure the plugin through both `cli.json`
+and project-local `.opencode/plugins/tui` discovery, or it will be loaded twice. Project-local discovery also cannot pass
+the plugin options shown above.
+
+Additional integration checks are:
+
+```sh
+bun run test:packed
+bun run test:mcp
+```
+
+`test:packed` runs a host-runtime smoke test against a sibling `../opencode` checkout. Set
+`OPENCODE_REPO=/absolute/path/to/opencode` when the V2 checkout is elsewhere. `test:mcp` launches real Chrome and the
+pinned Chrome DevTools MCP.
+
+## Cleanup and security
+
+**Close browser tab** only closes the browser surface; it intentionally keeps Chrome and the shared page ready for a
+fast reopen. To stop the browser completely, deactivate `opencode-browser` from OpenCode's **Plugins** view, or remove
+it from `cli.json` and restart `opencode2`.
+
+Plugin deactivation unregisters its app slot, removes the two runtime MCP registrations, closes the authenticated
+loopback controller, and closes Chrome. Cleanup is idempotent and bounded so a stuck MCP removal cannot hang TUI
+shutdown.
+
+Chrome uses a fresh temporary profile and exposes DevTools only on `127.0.0.1`. The controller also binds only to
+`127.0.0.1`, requires a random bearer token passed only to its stdio sidecar, bounds input-driven work, and accepts only
+HTTP(S) navigation.
+
+## Legacy V1 compatibility
+
+The package's `./tui` export is dual-shaped so existing OpenCode V1 hosts can still invoke the legacy TUI hook. V1 uses
+the older full-screen plugin route. The V2 definition, `cli.json` configuration, composite tab UI, and runtime MCP
+lifecycle documented above are the primary interface.
+
+## Publishing
 
 ```sh
 bun run check
 bun run test:packed
 bun run test:mcp
+npm publish --access public
 ```
 
-`test:packed` also runs a host-runtime integration smoke against a sibling `../opencode` checkout. Set
-`OPENCODE_REPO=/absolute/path/to/opencode` when the checkout is elsewhere.
-
-`test:mcp` launches a real Chrome instance and the pinned official `chrome-devtools-mcp`, finds the shared page by its
-numeric page ID, and evaluates JavaScript on that exact target.
-
-The TUI build bundles `opentui-browser` while externalizing OpenCode, OpenTUI, and Solid host runtimes. OpenCode's
-runtime shim supplies those optional peers as host singletons. This keeps the published package self-contained and
-prevents duplicate Solid owners from breaking `onMount`/`onCleanup`.
+The TUI build bundles `opentui-browser` while externalizing OpenCode, OpenTUI, and Solid host runtimes. This keeps one
+copy of each UI runtime in the host and ships the browser implementation with the plugin.

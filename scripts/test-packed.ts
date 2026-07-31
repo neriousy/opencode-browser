@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -6,6 +7,20 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const temporary = await mkdtemp(join(tmpdir(), "opencode-browser-packed-"))
+const tuiHostExternals = [
+  "@opencode-ai/client",
+  "@opencode-ai/plugin",
+  "@opencode-ai/plugin/tui",
+  "@opencode-ai/plugin/tui/context",
+  "@opencode-ai/plugin/v1/tui",
+  "@opencode-ai/sdk",
+  "@opencode-ai/theme",
+  "@opencode-ai/theme/tui",
+  "@opentui/core",
+  "@opentui/keymap",
+  "@opentui/solid",
+  "solid-js",
+] as const
 
 try {
   const packed = spawnSync("npm", ["pack", root, "--pack-destination", temporary, "--ignore-scripts", "--json"], {
@@ -26,11 +41,12 @@ try {
       type: "module",
       dependencies: {
         "@neriousy/opencode-browser": `file:${join(temporary, filename)}`,
-        "@opencode-ai/plugin": "1.18.10",
-        "@opentui/core": "0.4.5",
-        "@opentui/keymap": "0.4.5",
-        "@opentui/solid": "0.4.5",
-        "solid-js": "1.9.12",
+        "@opencode-ai/plugin": await installedVersion("@opencode-ai/plugin"),
+        "@opencode-ai/theme": await installedVersion("@opencode-ai/theme"),
+        "@opentui/core": await installedVersion("@opentui/core"),
+        "@opentui/keymap": await installedVersion("@opentui/keymap"),
+        "@opentui/solid": await installedVersion("@opentui/solid"),
+        "solid-js": await installedVersion("solid-js"),
       },
     }),
   )
@@ -76,7 +92,7 @@ try {
     "bun",
     [
       "--eval",
-      'const mod = await import("@neriousy/opencode-browser/tui"); if (mod.default?.id !== "opencode-browser" || typeof mod.default?.tui !== "function") throw new Error("invalid TUI module"); let rootFailed = false; try { await import("@neriousy/opencode-browser") } catch { rootFailed = true } if (!rootFailed) throw new Error("package root must not be exported")',
+      'const mod = await import("@neriousy/opencode-browser/tui"); if (mod.default?.id !== "opencode-browser" || typeof mod.default?.setup !== "function" || typeof mod.default?.tui !== "function") throw new Error("invalid dual-contract TUI module"); let rootFailed = false; try { await import("@neriousy/opencode-browser") } catch { rootFailed = true } if (!rootFailed) throw new Error("package root must not be exported")',
     ],
     application,
   )
@@ -88,7 +104,9 @@ try {
 
 async function runHostRuntimeSmoke(application: string) {
   const repository = process.env.OPENCODE_REPO ? resolve(process.env.OPENCODE_REPO) : resolve(root, "../opencode")
-  const host = join(repository, "packages", "opencode")
+  const v2Host = join(repository, "packages", "tui")
+  const legacyHost = join(repository, "packages", "opencode")
+  const host = (await Bun.file(join(v2Host, "package.json")).exists()) ? v2Host : legacyHost
   const hostManifest = Bun.file(join(host, "package.json"))
   if (!(await hostManifest.exists())) {
     throw new Error(`OpenCode host checkout not found at ${repository}; set OPENCODE_REPO or use sibling ../opencode`)
@@ -101,16 +119,17 @@ async function runHostRuntimeSmoke(application: string) {
     naming: "host-runtime-probe.js",
     target: "bun",
     format: "esm",
-    external: [
-      "@opencode-ai/plugin",
-      "@opencode-ai/plugin/tui",
-      "@opentui/core",
-      "@opentui/keymap",
-      "@opentui/solid",
-      "solid-js",
-    ],
+    plugins: [createSolidTransformPlugin()],
+    external: [...tuiHostExternals],
   })
   if (!probe.success) throw new Error(probe.logs.map(String).join("\n"))
+
+  const probeSource = await readFile(join(installed, "dist", "host-runtime-probe.js"), "utf8")
+  for (const runtime of ["@opencode-ai/plugin/tui", "@opencode-ai/theme/tui"]) {
+    if (!probeSource.includes(`from \"${runtime}\"`) && !probeSource.includes(`from '${runtime}'`)) {
+      throw new Error(`Host runtime probe bundled ${runtime} instead of resolving the v2 host SDK`)
+    }
+  }
 
   const pluginUrl = pathToFileURL(join(installed, "dist", "tui.js")).href
   const probeUrl = pathToFileURL(join(installed, "dist", "host-runtime-probe.js")).href
@@ -119,12 +138,17 @@ async function runHostRuntimeSmoke(application: string) {
     import { createTestRenderer } from "@opentui/core/testing"
     import { runtimeModules as keymapRuntimeModules } from "@opentui/keymap/runtime-modules"
     import { ensureRuntimePluginSupport } from "@opentui/solid/runtime-plugin-support/configure"
+    import { render, useTerminalDimensions } from "@opentui/solid"
     import { createRoot, onMount } from "solid-js"
 
     ensureRuntimePluginSupport({ additional: keymapRuntimeModules })
 
     const plugin = await import(${JSON.stringify(pluginUrl)})
-    if (plugin.default?.id !== "opencode-browser" || typeof plugin.default?.tui !== "function") {
+    if (
+      plugin.default?.id !== "opencode-browser" ||
+      typeof plugin.default?.setup !== "function" ||
+      typeof plugin.default?.tui !== "function"
+    ) {
       throw new Error("OpenCode runtime could not import the packed TUI plugin")
     }
 
@@ -134,6 +158,15 @@ async function runHostRuntimeSmoke(application: string) {
     }
     if (probe.runtimeIdentity.onMount !== onMount) {
       throw new Error("Plugin solid-js did not resolve to the OpenCode host runtime")
+    }
+    if (probe.runtimeIdentity.useTerminalDimensions !== useTerminalDimensions) {
+      throw new Error("Plugin @opentui/solid did not resolve to the OpenCode host runtime")
+    }
+    if (typeof probe.runtimeIdentity.pluginDefine !== "function") {
+      throw new Error("Plugin could not resolve the v2 OpenCode plugin SDK")
+    }
+    if (typeof probe.runtimeIdentity.resolveThemeDocument !== "function") {
+      throw new Error("Plugin could not resolve the v2 OpenCode theme SDK")
     }
 
     const setup = await createTestRenderer({ width: 80, height: 24 })
@@ -162,6 +195,8 @@ async function runHostRuntimeSmoke(application: string) {
       },
     }
     const page = {
+      targetId: "page",
+      url: "https://example.com",
       async startScreencast() {},
       async stopScreencast() {},
       async setViewport() {},
@@ -197,8 +232,107 @@ async function runHostRuntimeSmoke(application: string) {
     await Promise.resolve()
     if (pops !== 1) throw new Error("Browser route onCleanup did not run in the host Solid owner")
     setup.renderer.destroy()
+
+    const slotSetup = await createTestRenderer({ width: 80, height: 24 })
+    const tab = probe.createBrowserTabState()
+    const controller = probe.createBrowserTabController(tab, page, page.url)
+    const layers = []
+    let slotPushes = 0
+    let slotPops = 0
+    let surfaceRenders = 0
+    const context = {
+      renderer: slotSetup.renderer,
+      theme: probe.createResolvedTheme(),
+      keymap: {
+        layer(input) {
+          layers.push(input)
+        },
+        mode: {
+          push(mode) {
+            if (mode !== "opencode-browser") throw new Error("Unexpected v2 browser mode")
+            slotPushes += 1
+            return () => {
+              slotPops += 1
+            }
+          },
+        },
+      },
+      ui: {
+        dialog: {
+          clear() {},
+          async prompt() {
+            return undefined
+          },
+        },
+        toast: { show() {} },
+        router: {
+          current() {
+            return { type: "session", sessionID: "session-1" }
+          },
+        },
+        tabs: {
+          enabled: () => true,
+          list: () => [{
+            sessionID: "session-1",
+            title: "Host session",
+            active: true,
+            busy: false,
+            attention: false,
+          }],
+          focus: () => true,
+        },
+      },
+    }
+    tab.show()
+    tab.hide()
+    const slot = probe.createBrowserTabSlot(context, page, tab, controller, {
+      renderSurface() {
+        surfaceRenders += 1
+        return null
+      },
+    })
+    await render(() => slot({}), slotSetup.renderer)
+    await slotSetup.flush()
+    const frame = slotSetup.captureCharFrame()
+    if (!frame.includes("Host session") || !frame.includes("Browser")) {
+      process.exitCode = 1
+      throw new Error("V2 app slot did not render the browser tab with host session tabs: " + JSON.stringify(frame))
+    }
+    if (layers.length !== 2) {
+      process.exitCode = 1
+      throw new Error("V2 app slot did not register its host keymap layers")
+    }
+    if (slotPushes !== 0) {
+      process.exitCode = 1
+      throw new Error("Inactive V2 browser slot pushed its host keymap mode")
+    }
+    if (surfaceRenders !== 0) {
+      process.exitCode = 1
+      throw new Error("Inactive V2 browser tab eagerly mounted its browser surface")
+    }
+    tab.show()
+    await slotSetup.flush()
+    if (slotPushes !== 1 || surfaceRenders !== 1) {
+      process.exitCode = 1
+      throw new Error("Active V2 browser tab did not mount one surface and push one host keymap mode")
+    }
+    tab.hide()
+    await slotSetup.flush()
+    if (slotPops !== 1) {
+      process.exitCode = 1
+      throw new Error("Hidden V2 browser tab did not pop its host keymap mode")
+    }
+    slotSetup.renderer.destroy()
   `
   run("bun", ["--eval", source], host)
+}
+
+async function installedVersion(packageName: string) {
+  const manifest = JSON.parse(
+    await readFile(join(root, "node_modules", ...packageName.split("/"), "package.json"), "utf8"),
+  ) as { version?: string }
+  if (!manifest.version) throw new Error(`Installed package ${packageName} has no version`)
+  return manifest.version
 }
 
 function run(command: string, args: string[], cwd: string) {

@@ -1,4 +1,4 @@
-import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi } from "@opencode-ai/plugin/v1/tui"
 import { fileURLToPath } from "node:url"
 import { CONTROL_ENDPOINT_ENV, CONTROL_MCP_NAME, CONTROL_TOKEN_ENV, DEVTOOLS_MCP_NAME } from "./constants.js"
 import type { BrowserControlServer } from "./control.js"

@@ -11,12 +11,12 @@ import { callBrowserControl, type BrowserControlCommand, type BrowserControlStat
 export const CONTROL_TOOL_DEFINITIONS = [
   {
     name: "show",
-    description: "Show the existing OpenCode TUI browser page without creating a new Chrome page.",
+    description: "Select the existing OpenCode TUI Browser tab without creating a new Chrome page.",
     inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
   },
   {
     name: "open",
-    description: "Navigate the existing OpenCode TUI browser page to an HTTP(S) URL and show it.",
+    description: "Navigate the existing OpenCode TUI Browser tab to an HTTP(S) URL and select it.",
     inputSchema: {
       type: "object" as const,
       properties: { url: { type: "string", minLength: 1, maxLength: 4096 } },
@@ -26,7 +26,7 @@ export const CONTROL_TOOL_DEFINITIONS = [
   },
   {
     name: "hide",
-    description: "Hide the browser route while keeping the shared Chromium browser and page alive.",
+    description: "Return to OpenCode without closing the Browser tab or its shared Chromium page.",
     inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
   },
   {
@@ -58,11 +58,11 @@ export function createControllerMcpServer(endpoint: string, token: string) {
   if (!token) throw new Error(`${CONTROL_TOKEN_ENV} is required`)
 
   const server = new Server(
-    { name: "opencode-browser-controller", version: "0.1.0" },
+    { name: "opencode-browser-controller", version: "0.2.0" },
     {
       capabilities: { tools: {} },
       instructions:
-        "These tools control the one shared page displayed by the OpenCode TUI browser. Use Chrome DevTools MCP list_pages to find it by currentUrl/title and obtain its separate numeric pageId; expectedUrl may be stale after Chrome DevTools navigation. Never call new_page or close_page for the shared page, and never pass its CDP pageTargetId as a Chrome DevTools MCP pageId.",
+        "These tools control the one shared page displayed in the OpenCode TUI Browser tab. Use Chrome DevTools MCP list_pages to find it by currentUrl/title and obtain its separate numeric pageId; expectedUrl may be stale after Chrome DevTools navigation. Never call new_page or close_page for the shared page, and never pass its CDP pageTargetId as a Chrome DevTools MCP pageId.",
     },
   )
   const call = (command: BrowserControlCommand) => callBrowserControl(endpoint, token, command)

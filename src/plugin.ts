@@ -1,20 +1,13 @@
 import type { PluginOptions } from "@opencode-ai/plugin"
-import type { TuiPluginApi, TuiRouteDefinition } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi, TuiRouteDefinition } from "@opencode-ai/plugin/v1/tui"
 import {
   ChromiumBrowser,
-  normalizeBrowserUrl,
   type BrowserPage,
   type ChromiumLaunchOptions,
   type ChromiumPageOptions,
 } from "opentui-browser"
 import { createBrowserController, type ControlledBrowserPage } from "./browser-controller.js"
-import {
-  BROWSER_MCP_NAMES,
-  BROWSER_MODE,
-  BROWSER_ROUTE,
-  DEFAULT_BROWSER_URL,
-  MCP_DISCONNECT_TIMEOUT_MS,
-} from "./constants.js"
+import { BROWSER_MCP_NAMES, BROWSER_MODE, BROWSER_ROUTE, MCP_DISCONNECT_TIMEOUT_MS } from "./constants.js"
 import { startBrowserControlServer, type BrowserControlHandlers, type BrowserControlServer } from "./control.js"
 import {
   addBrowserMcp,
@@ -24,8 +17,11 @@ import {
   markBrowserMcpNameOwned,
 } from "./mcp.js"
 import { createBrowserRoute } from "./route.js"
+import { parseBrowserPluginOptions } from "./options.js"
 
-type SharedBrowserPage = BrowserPage & ControlledBrowserPage
+export { parseBrowserPluginOptions, type BrowserPluginOptions } from "./options.js"
+
+export type SharedBrowserPage = BrowserPage & ControlledBrowserPage
 
 export type SharedBrowser = {
   readonly webSocketEndpoint: string
@@ -67,7 +63,7 @@ export async function initializeBrowserPlugin(
   dependencyOverrides: Partial<BrowserPluginDependencies> = {},
 ): Promise<BrowserPluginRuntime> {
   const dependencies = { ...defaultDependencies, ...dependencyOverrides }
-  const options = parseOptions(input)
+  const options = parseBrowserPluginOptions(input)
   const unregister: Array<() => void> = []
   const attemptedMcpNames: string[] = []
   let browser: SharedBrowser | undefined
@@ -269,44 +265,4 @@ function registerCommands(api: TuiPluginApi, controller: BrowserControlHandlers)
       },
     ],
   })
-}
-
-type BrowserPluginOptions = {
-  url: string
-  chromeExecutablePath?: string
-  chromeArgs?: string[]
-  nodeCommand?: string
-  npxCommand?: string
-}
-
-function parseOptions(input: PluginOptions | undefined): BrowserPluginOptions {
-  const url = input?.url === undefined ? DEFAULT_BROWSER_URL : configuredUrl(input.url)
-  return {
-    url,
-    chromeExecutablePath: optionalString(input?.chromeExecutablePath, "chromeExecutablePath"),
-    chromeArgs: optionalStringArray(input?.chromeArgs, "chromeArgs"),
-    nodeCommand: optionalString(input?.nodeCommand, "nodeCommand"),
-    npxCommand: optionalString(input?.npxCommand, "npxCommand"),
-  }
-}
-
-function configuredUrl(value: unknown) {
-  if (typeof value !== "string") throw new TypeError("Browser plugin option url must be a string")
-  return normalizeBrowserUrl(value, ["http:", "https:"])
-}
-
-function optionalString(value: unknown, name: string) {
-  if (value === undefined) return
-  if (typeof value !== "string" || value.length === 0) {
-    throw new TypeError(`Browser plugin option ${name} must be a non-empty string`)
-  }
-  return value
-}
-
-function optionalStringArray(value: unknown, name: string) {
-  if (value === undefined) return
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
-    throw new TypeError(`Browser plugin option ${name} must be an array of strings`)
-  }
-  return [...value]
 }

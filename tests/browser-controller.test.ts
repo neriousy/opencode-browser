@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/v1/tui"
 import { createBrowserController } from "../src/browser-controller.js"
 
 function setup(initial: TuiRouteCurrent = { name: "home" }) {

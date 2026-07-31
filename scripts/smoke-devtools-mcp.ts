@@ -42,7 +42,7 @@ try {
     stderr += String(chunk)
   })
 
-  client = new Client({ name: "opencode-browser-smoke", version: "0.1.0" })
+  client = new Client({ name: "opencode-browser-smoke", version: "0.2.0" })
   await client.connect(transport)
 
   const listedTools = await client.listTools()

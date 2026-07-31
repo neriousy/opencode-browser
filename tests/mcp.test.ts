@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi } from "@opencode-ai/plugin/v1/tui"
 import { createControllerMcpServer, executeControllerTool } from "../src/controller-mcp.js"
 import { CONTROL_MCP_NAME, DEVTOOLS_MCP_NAME } from "../src/constants.js"
 import { addBrowserMcp, assertLoopbackWebSocketEndpoint, browserMcpRegistrations } from "../src/mcp.js"

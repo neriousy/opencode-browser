@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi } from "@opencode-ai/plugin/v1/tui"
 import type { ChromiumPageOptions } from "opentui-browser"
 import { BROWSER_MODE, CONTROL_MCP_NAME, DEVTOOLS_MCP_NAME } from "../src/constants.js"
 import { initializeBrowserPlugin, type SharedBrowser } from "../src/plugin.js"

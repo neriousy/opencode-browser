@@ -1,4 +1,4 @@
-import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/tui"
+import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/v1/tui"
 import { normalizeBrowserUrl, type ChromiumNavigationResult } from "opentui-browser"
 import { BROWSER_ROUTE } from "./constants.js"
 import type { BrowserControlHandlers, BrowserControlStatus } from "./control.js"
