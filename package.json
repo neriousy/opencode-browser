@@ -23,7 +23,7 @@
     "url": "git+https://github.com/neriousy/opencode-browser.git"
   },
   "bin": {
-    "opencode-browser-controller-mcp": "./dist/controller-mcp.js"
+    "opencode-browser-controller-mcp": "dist/controller-mcp.js"
   },
   "files": [
     "dist",

@@ -40,10 +40,14 @@ try {
     await readFile(join(application, "node_modules", "@neriousy", "opencode-browser", "package.json"), "utf8"),
   ) as {
     name?: string
+    bin?: Record<string, string>
     exports?: Record<string, unknown>
     dependencies?: Record<string, string>
   }
   if (manifest.name !== "@neriousy/opencode-browser") throw new Error("Packed package has the wrong name")
+  if (manifest.bin?.["opencode-browser-controller-mcp"] !== "dist/controller-mcp.js") {
+    throw new Error("Packed package does not expose the controller MCP executable")
+  }
   if (JSON.stringify(Object.keys(manifest.exports ?? {})) !== JSON.stringify(["./tui"])) {
     throw new Error("Packed package must export only ./tui")
   }
