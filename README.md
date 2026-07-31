@@ -1,5 +1,7 @@
 # @neriousy/opencode-browser
 
+https://github.com/user-attachments/assets/1e992f43-5872-4612-9ee0-f8c5bccfff4d
+
 A Chromium browser tab for the OpenCode V2 TUI. The page is rendered through the Kitty graphics protocol by
 [`opentui-browser`](https://github.com/neriousy/opentui-browser), while mouse, keyboard, hover, links, forms, and scrolling
 remain interactive.
