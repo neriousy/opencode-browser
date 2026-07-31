@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@neriousy/opencode-browser",
+  "version": "0.1.0",
+  "description": "A TUI-only Chromium browser plugin for OpenCode",
+  "keywords": [
+    "opencode",
+    "tui",
+    "browser",
+    "chromium",
+    "mcp",
+    "opentui"
+  ],
+  "packageManager": "bun@1.3.14",
+  "homepage": "https://github.com/neriousy/opencode-browser#readme",
+  "author": "neriousy",
+  "bugs": {
+    "url": "https://github.com/neriousy/opencode-browser/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neriousy/opencode-browser.git"
+  },
+  "bin": {
+    "opencode-browser-controller-mcp": "./dist/controller-mcp.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "test:mcp": "bun scripts/smoke-devtools-mcp.ts",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "check": "bun run fmt:check && bun run typecheck && bun test && bun run build",
+    "test:packed": "bun run build && bun scripts/test-packed.ts",
+    "prepack": "bun run check"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "1.18.10",
+    "@opentui/core": "0.4.5",
+    "@opentui/keymap": "0.4.5",
+    "@opentui/solid": "0.4.5",
+    "@types/bun": "latest",
+    "@types/node": "^24.0.0",
+    "opentui-browser": "0.1.0",
+    "oxfmt": "0.41.0",
+    "solid-js": "1.9.12",
+    "typescript": "^5"
+  },
+  "peerDependencies": {
+    "@opencode-ai/plugin": ">=1.18.10 <2",
+    "@opentui/core": "^0.4.5",
+    "@opentui/keymap": "^0.4.5",
+    "@opentui/solid": "^0.4.5",
+    "solid-js": ">=1.9.10 <2"
+  },
+  "peerDependenciesMeta": {
+    "@opencode-ai/plugin": {
+      "optional": true
+    },
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/keymap": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "bun": ">=1.3.0",
+    "node": ">=22",
+    "opencode": ">=1.18.10 <2"
+  }
+}
