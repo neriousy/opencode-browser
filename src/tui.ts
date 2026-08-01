@@ -1,10 +1,12 @@
-import { Plugin } from "@opencode-ai/plugin/tui"
+import type { Plugin } from "@opencode-ai/plugin/tui"
 import { initializeBrowserPlugin } from "./plugin.js"
 
-export default Plugin.define({
+const plugin = {
   id: "opencode-browser",
   async setup(context) {
     const runtime = await initializeBrowserPlugin(context)
     return runtime.dispose
   },
-})
+} satisfies Plugin.Definition
+
+export default plugin

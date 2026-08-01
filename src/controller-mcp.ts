@@ -159,7 +159,7 @@ export function createControllerMcpServer(endpoint: string, token: string) {
   const allowedTools = new Set<string>(CONTROL_TOOL_DEFINITIONS.map((tool) => tool.name))
 
   const server = new Server(
-    { name: "opencode-browser-controller", version: "0.4.1" },
+    { name: "opencode-browser-controller", version: "0.4.2" },
     {
       capabilities: { tools: {} },
       instructions: controllerInstructions(),

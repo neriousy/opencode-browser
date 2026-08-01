@@ -88,6 +88,9 @@ try {
   const sidecarEntry = join(installed, "dist", "sidecar.js")
   const tuiSource = await readFile(tuiEntry, "utf8")
   const sidecarSource = await readFile(sidecarEntry, "utf8")
+  if (/from\s+["']@opencode-ai\/plugin(?:\/[^"']*)?["']/u.test(tuiSource)) {
+    throw new Error("Packed TUI bundle retained an OpenCode plugin SDK runtime import")
+  }
   if (!tuiSource.includes("sidecar.js")) {
     throw new Error("Packed TUI bundle does not resolve its Electron sidecar beside dist/tui.js")
   }
