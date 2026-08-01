@@ -1,57 +1,54 @@
 # @neriousy/opencode-browser
 
-https://github.com/user-attachments/assets/1e992f43-5872-4612-9ee0-f8c5bccfff4d
+An embedded browser workspace for the OpenCode V2 TUI. It runs one hidden Electron runtime in the background, renders
+the selected page directly into the terminal, and lets the user and an agent operate the same live browser tabs.
 
-An interactive browser workspace for the OpenCode V2 TUI. One background Electron Managed Browser Runtime hosts all
-Shared Browser Pages. [`opentui-browser`](https://github.com/neriousy/opentui-browser) presents the selected page through
-the Kitty graphics protocol, while mouse, keyboard, hover, links, forms, and scrolling remain interactive.
+There is no separate Electron window. The address bar, navigation controls, loading state, and tab strip are OpenTUI
+UI inside OpenCode. Rendering is provided by
+[`opentui-browser`](https://github.com/neriousy/opentui-browser), whose terminal-browser direction is inspired by
+[`zenbu-labs/terminal-browser`](https://github.com/zenbu-labs/terminal-browser).
 
-The browser occupies OpenCode's content area without navigating away from the current OpenCode route. Pages stay alive
-when you return to a session, so an agent and the user can continue working in the same tabs. Electron does not open a
-second application window; the visible toolbar and tab strip are Host Chrome rendered inside the terminal.
+## What it provides
+
+- Real interactive pages with keyboard, paste, mouse, wheel, hover, links, and forms.
+- Multiple browser tabs sharing one Electron runtime and profile.
+- Responsive viewports that follow OpenCode and terminal resizes.
+- Hidden background tabs that stay alive while only the selected page is presented.
+- Automatic OpenCode registration for browser lifecycle tools and Chrome DevTools MCP.
+- Scoped Effect lifecycle, bounded recovery, and cleanup for Electron, pages, MCP servers, and the OpenTUI surface.
 
 ## Requirements
 
 - OpenCode V2 `0.0.0-next-16650` or a newer compatible `@next` build, launched as `opencode2`.
-- A local terminal with Kitty graphics support. Ghostty is the primary tested terminal.
-- Node.js 22 or newer for the controller and Chrome DevTools MCP subprocesses.
-- Bun 1.3 or newer only when building this package from source.
+- A local Kitty-capable terminal. Ghostty is the primary tested terminal.
+- Node.js 22.12 or newer for the controller and Chrome DevTools MCP subprocesses.
+- Bun 1.3 or newer only when developing this repository.
 
-Electron 43 is a package dependency. If the host skipped Electron's install script, first activation provisions its
-platform binary asynchronously in a bounded worker before the Browser Generation starts. That first activation needs
-either a cached binary or network access and can take longer; later activations use the installed executable directly.
-No system browser, separate installer, browser cache option, or browser launch-argument policy is required.
+The OpenCode TUI, OpenCode server, Electron runtime, and terminal must run on the same machine. Remote
+`opencode attach` sessions, tmux, and screen are not supported by the current image transport.
 
-The OpenCode TUI, Electron, and the OpenCode server must run on the same machine. Remote `opencode attach` sessions are
-not supported because the browser, controller, and DevTools endpoints are bound to loopback. Terminal multiplexers such
-as tmux and screen are not supported by the browser renderer.
+The OpenCode V2 plugin API is still beta. This release is tested against `0.0.0-next-16650`; upgrade OpenCode and
+this plugin together if that API changes.
 
 ## Install OpenCode V2
 
-Install the tested V2 prerelease and allow its postinstall script to download the platform binary:
+Install the current V2 prerelease and allow its package install script:
 
 ```sh
 npm install -g @opencode-ai/cli@next --allow-scripts='@opencode-ai/cli'
 opencode2 --version
 ```
 
-If npm already installed the package but quarantined its postinstall, rebuild that global package once:
+If npm previously installed the CLI without its platform binary:
 
 ```sh
 npm rebuild -g @opencode-ai/cli --allow-scripts='@opencode-ai/cli'
-opencode2 --version
 ```
-
-`npm approve-scripts --allow-scripts-pending` inspects the project in the current directory and can list unrelated
-dependencies. The scoped global command above only authorizes the OpenCode CLI package.
-
-The V2 plugin API is still beta. This release is tested against plugin API `0.0.0-next-16650`; upgrade OpenCode and this
-plugin together when that API changes.
 
 ## Configure the plugin
 
-OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
-`$OPENCODE_CONFIG_DIR/cli.json` when that environment variable is set. Add the published package to `plugins`:
+OpenCode V2 reads `~/.config/opencode/cli.json`, or `$OPENCODE_CONFIG_DIR/cli.json` when that environment variable
+is set. Add the published TUI plugin:
 
 ```json
 {
@@ -62,7 +59,7 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
   "mouse": true,
   "plugins": [
     {
-      "package": "@neriousy/opencode-browser@0.4.0",
+      "package": "@neriousy/opencode-browser@latest",
       "options": {
         "url": "https://example.com"
       }
@@ -71,194 +68,205 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
 }
 ```
 
-OpenCode resolves the package's `./tui` export, so there is no separate MCP or server-plugin installation step. If no
-options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.4.0"]` form also works.
-
-Native session tabs are optional in OpenCode, but enabling them is recommended: the plugin can then keep each browser
-page beside the session items after you return to OpenCode. Mouse capture defaults to enabled; the explicit `mouse`
-setting above documents the required behavior.
-
-Supported plugin options are:
-
-| Option                   | Purpose                                                                                |
-| ------------------------ | -------------------------------------------------------------------------------------- |
-| `url`                    | Initial HTTP(S) URL and new-tab page. Defaults to a local welcome page.                |
-| `electronExecutablePath` | Explicit Electron executable. Normally resolved from the installed `electron` package. |
-| `userDataDirectory`      | Dedicated persistent Electron profile for cookies, logins, history, and cache.         |
-| `frameRate`              | Electron offscreen paint ceiling from 1 to 240 fps. Defaults to 30.                    |
-| `nodeCommand`            | Override the Node.js executable used by both local MCP subprocesses.                   |
-
-Without `userDataDirectory`, each Browser Generation uses a private temporary Electron profile that is deleted during
-cleanup. Only point `userDataDirectory` at a directory dedicated to this plugin; do not share it with another running
-Electron process. Restart `opencode2` after changing the package or its options.
-
-## Use
-
-- Run `/browser` or choose **Open browser tab** from the command palette to show the selected Shared Browser Page.
-- Run `/browser https://example.com` to navigate and show it in one step.
-- Use the address field, back/forward buttons, and reload/stop button directly in the browser toolbar.
-- Click `+`, or press `Ctrl-T`/`Cmd-T`, to create a browser tab. `Ctrl-W`/`Cmd-W` closes the selected page; while the
-  address is focused, `Ctrl-W` retains terminal word-deletion behavior and `Cmd-W` still closes the page.
-- Press `Ctrl-L`/`Cmd-L` to focus and select the address. `Escape` abandons an edit and restores the live page URL.
-- Press `Ctrl-Tab` and `Ctrl-Shift-Tab` to cycle browser tabs. `Cmd-[`/`Cmd-]` and `Alt-Left`/`Alt-Right` navigate
-  history.
-- Press `Ctrl-Shift-R`/`Cmd-Shift-R`, or choose **Reset browser page**, to replace an unresponsive Shared Browser Page.
-- Press `Ctrl-Shift-B`, select **Return to OpenCode**, or click an OpenCode session tab to hide the browser without
-  closing the Managed Browser Runtime or its pages.
-- Click a browser page's `×` to close that page. Choose **Remove browser tabs from strip** to hide every browser page
-  item without closing the runtime; `/browser` restores them.
-
-Clicks, hover states, typing, pasting, page scrolling, and link navigation are forwarded to the selected Shared Browser
-Page. During a main-frame navigation, that page's top-level tab and the fixed-width toolbar status show a loading
-indicator.
-
-New windows are deliberately not adopted as browser tabs. `target="_blank"` and `window.open()` do not create a tracked
-page; use `+` or the controller's `new_tab` tool when a separate Shared Browser Page is required. Closing the final
-tracked page creates a fresh welcome tab.
-
-If a Presentation start times out, the plugin first retries it on the same Shared Browser Page and then replaces only
-that page if it is still unresponsive. If the Electron control connection dies, the plugin retires the entire Browser
-Generation, waits for its runtime and profile cleanup, launches a fresh generation, and refreshes the Chrome DevTools
-MCP endpoint.
-
-### What “browser tab” means in V2
-
-OpenCode V2's public `ui.tabs` API currently exposes session tabs only; it does not let a plugin register an arbitrary
-native tab. The plugin therefore uses the global app slot to render Host Chrome: one composite strip containing host
-sessions and logical browser tabs, with the selected Shared Browser Page layered over the content area.
-
-The result behaves like a browser tab for the normal workflow: the current home/session route stays mounted, session
-tabs remain clickable, focus is restored when the browser hides, and changing the host route hides the browser. Browser
-tabs are not native session-tab objects, so host persistence, drag/reorder, and session close semantics do not apply to
-them; Browser Session owns their order, selection, and lifecycle.
-
-`opentui-browser` owns the background Electron process, its Shared Browser Pages, page metadata, DevTools targets, and
-raw RGBA-to-Kitty Presentation path. This package owns Browser Session policy, Host Chrome, shortcuts, OpenCode
-visibility, control, and MCP registration. Only the selected visible page has an active Presentation; background pages
-remain live, idle their offscreen paint rate at 1 fps, and do not send frames to Kitty.
-
-## Resource use
-
-The plugin pays Electron's main, GPU, network-service, profile, and DevTools costs once per Browser Generation. Every
-logical browser tab adds a Shared Browser Page and page-dependent renderer memory. All tabs share the same runtime; do
-not create an independent Electron runtime per tab in host integrations.
-
-The active Presentation cost scales with pixel area and `frameRate`. Each raw frame contains `width × height × 4`
-bytes. At the default 30 fps, 960×600 is about 66 MiB/s of raw frame data and 1920×1080 is about 237 MiB/s. Increasing
-`frameRate` to 60 doubles those ceilings to about 132 MiB/s and 475 MiB/s. This is local frame traffic, not network
-traffic. The 30 fps default avoids paying the full 60 fps conversion and file-I/O cost unless the host explicitly wants
-the smoother tradeoff.
-
-As a rough reference, a short macOS arm64 measurement with Electron 43 used about 94 MiB of aggregate physical
-footprint for a ready runtime, about 123 MiB with one trivial static page, and roughly 275–290 MiB while presenting an
-animated page at 60 fps. Real websites, extra pages, video, WebGL, and the terminal's own image storage can use more.
-Electron's installed binary was about 295 MiB on that platform.
-
-## Agent access and Chrome DevTools MCP
-
-Both MCP integrations are registered automatically when the TUI plugin starts:
-
-- `opencode-browser-control` provides `show`, `open`, `new_tab`, `list_tabs`, `select_tab`, `close_tab`, `hide`, and
-  `status` for the tracked browser tabs.
-- `opencode-browser-devtools` exposes the official `chrome-devtools-mcp@1.6.0` tools against the same Electron Managed
-  Browser Runtime.
-
-You do not need to add either server to OpenCode's MCP configuration. `chrome-devtools-mcp` is a direct package
-dependency: the plugin resolves its installed entry point and launches it with Node.js. It does not run `npx`, download
-an MCP package during first activation, or use an npm command cache.
-
-For reliable agent automation:
-
-1. Call the controller's `list_tabs`, `new_tab`, or `open` tool to select the intended TUI tab and obtain its live URL,
-   title, stable logical `tabId`, and current CDP `targetId`. Give `new_tab` a caller-generated `requestId` and reuse
-   that value if the call times out and must be retried; pass the logical `tabId` to `select_tab` and `close_tab`.
-2. Call Chrome DevTools MCP `list_pages` and match that tab by URL/title.
-3. Pass the numeric `pageId` returned by Chrome DevTools MCP to page-scoped tools.
-
-The controller's `tabId` is the plugin-owned identity used by Host Chrome and controller tools. It remains stable when
-the underlying Shared Browser Page must be replaced. `targetId` is the current Electron `webContents` CDP target and
-can therefore change; it is metadata for matching and diagnosis, not the numeric Chrome DevTools MCP `pageId`. There
-is no deterministic conversion to a `pageId`, because Chrome DevTools MCP owns its process-local numbering.
-
-Matching by URL/title is ambiguous when multiple pages share both values, so do not infer identity from list order. Use
-the controller's `new_tab` and `close_tab` for page lifecycle so Browser Session and Host Chrome stay coherent. If the
-plugin becomes active during an existing agent turn, start a new turn so OpenCode can refresh the MCP tool catalog.
-
-The two MCP names are reserved while the plugin is active. Startup fails instead of replacing another MCP server with
-either name.
-
-## Test a local checkout
-
-Build and verify the package:
-
-```sh
-cd /Users/neriousy/programming/opencode-browser
-bun install
-bun run check
-```
-
-For a local V2 test, point `plugins` at the built entry file, not the repository directory:
+For reproducible installations, replace `@latest` with an exact package version. If no options are needed, the
+short form also works:
 
 ```json
 {
-  "tabs": {
-    "enabled": true,
-    "scope": "global"
-  },
-  "plugins": [
-    {
-      "package": "/Users/neriousy/programming/opencode-browser/dist/tui.js",
-      "options": {
-        "url": "https://example.com"
-      }
-    }
-  ]
+  "plugins": ["@neriousy/opencode-browser@latest"]
 }
 ```
 
-Then launch the V2 TUI from the project you want OpenCode to operate on:
+OpenCode resolves the package's `./tui` export. There is no separate plugin file, MCP configuration, Electron
+window, Chrome installation, or browser-server setup.
 
-```sh
-cd /absolute/path/to/project
-opencode2
+Electron is a package dependency. If its install script did not provision the platform binary, first activation runs
+Electron's installer asynchronously in a bounded worker and validates the result before starting the browser. That
+first activation can take longer and needs either a cached binary or network access.
+
+Restart `opencode2` after changing the package or its options.
+
+## Use
+
+Run `/browser` or choose **Open browser tab** from the command palette. Run
+`/browser https://example.com` to navigate and show the browser in one step.
+
+| Action                      | Keyboard or UI                                           |
+| --------------------------- | -------------------------------------------------------- |
+| Focus the address           | `Ctrl-L` / `Cmd-L`                                       |
+| New browser tab             | `Ctrl-T` / `Cmd-T`, or `+`                               |
+| Close selected browser tab  | `Ctrl-W` / `Cmd-W`, or the tab's `×`                     |
+| Next / previous browser tab | `Ctrl-Tab` / `Ctrl-Shift-Tab`                            |
+| Reload or stop loading      | `Ctrl-R` / `Cmd-R`, or the toolbar button                |
+| Back / forward              | `Cmd-[` / `Cmd-]`, or `Alt-Left` / `Alt-Right`           |
+| Reset an unresponsive page  | `Ctrl-Shift-R` / `Cmd-Shift-R`                           |
+| Return to OpenCode          | `Ctrl-Shift-B`, a session tab, or **Return to OpenCode** |
+
+While the address field is focused, `Escape` restores the live page URL. `Ctrl-W` keeps its normal word-deletion
+behavior there; `Cmd-W` still closes the page.
+
+Returning to OpenCode hides the browser without closing Electron or its pages, so reopening is fast. **Remove browser
+tabs from strip** also hides every browser page item while keeping the runtime ready; `/browser` restores them.
+Closing the final tracked page creates a fresh welcome page.
+
+Popup windows are deliberately denied. Use `+` or the controller's `new_tab` tool when a new tracked page is
+required.
+
+## Options
+
+| Option                   | Purpose                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------- |
+| `url`                    | Initial HTTP(S) URL and default new-tab page. Defaults to a local welcome page. |
+| `electronExecutablePath` | Explicit Electron executable. Normally resolved from the package dependency.    |
+| `userDataDirectory`      | Dedicated persistent profile for cookies, logins, history, and cache.           |
+| `frameRate`              | Active Electron paint ceiling from 1 to 240 fps. Defaults to 30.                |
+| `nodeCommand`            | Node.js executable used for both local MCP subprocesses.                        |
+
+Without `userDataDirectory`, each Browser Generation uses a private temporary profile that is deleted during cleanup.
+Only use a directory dedicated to this plugin; do not share it with another running Electron process.
+
+## Agent access
+
+The plugin automatically registers two local MCP servers:
+
+| MCP server                  | Responsibility                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `opencode-browser-control`  | Show, hide, navigate, create, list, select, and close tracked browser tabs.           |
+| `opencode-browser-devtools` | Inspect and operate the same live Electron pages through `chrome-devtools-mcp@1.6.0`. |
+
+The control server exposes eight tools: `show`, `open`, `new_tab`, `list_tabs`, `select_tab`, `close_tab`,
+`hide`, and `status`.
+
+For reliable agent automation:
+
+1. Use `list_tabs`, `new_tab`, or `open` to select the intended tracked page.
+2. Read its stable logical `tabId`, current CDP `targetId`, URL, and title.
+3. Call Chrome DevTools MCP `list_pages` and match the live page by URL/title.
+4. Use Chrome DevTools MCP's numeric `pageId` for page-scoped DevTools operations.
+
+`tabId`, `targetId`, and Chrome DevTools MCP's `pageId` are different identities:
+
+- `tabId` belongs to the plugin and survives replacement of an unresponsive page.
+- `targetId` belongs to the current Electron `webContents` and changes when that page is replaced.
+- `pageId` belongs to the current Chrome DevTools MCP process and must be obtained from `list_pages`.
+
+Use the controller for `new_tab` and `close_tab`; creating page lifecycle through DevTools would bypass the Browser
+Session and leave the terminal tab strip stale. Give `new_tab` a caller-generated `requestId` and reuse it when
+retrying the same timed-out call.
+
+The plugin launches the installed Chrome DevTools MCP entry with Node.js. It does not use `npx`, download an MCP
+package during activation, discover system Chrome, or create a second browser runtime.
+
+If the plugin becomes active during an existing agent turn, begin a new turn so OpenCode can refresh its MCP tool
+catalog.
+
+## How it works
+
+One Browser Generation owns one hidden Electron Managed Browser Runtime. Every browser tab is a long-lived Shared
+Browser Page inside that runtime. Only the selected visible page owns an active Presentation:
+
+```text
+OpenCode Host UI
+  -> selected Shared Browser Page
+    -> Electron offscreen paint
+      -> raw RGBA file
+        -> Kitty image in the terminal
 ```
 
-Open the command palette and choose **Plugins** to confirm that `opencode-browser` is active, then run `/browser`.
-Useful manual checks are clicking and hovering a link, quickly reversing scroll direction, closing and cycling browser
-tabs, following a link while watching the loading state, editing the address while an agent navigates another tab,
-switching to a session tab and back, and asking an agent to call both MCP servers.
+Background pages remain available to the user and agent, idle their offscreen paint rate at 1 fps, and do not send
+frames to Kitty. Changing terminal geometry updates the selected page viewport and placement without stretching a stale
+frame.
 
-For an isolated test, place the same JSON in a temporary directory as `cli.json` and launch with
-`OPENCODE_CONFIG_DIR=/absolute/path/to/that/directory opencode2`. Do not configure the plugin through both `cli.json`
-and project-local `.opencode/plugins/tui` discovery, or it will be loaded twice. Project-local discovery also cannot pass
-the plugin options shown above.
+OpenCode V2 currently exposes session tabs rather than arbitrary native plugin tabs. The plugin therefore renders a
+composite strip in the global app slot: OpenCode sessions and logical browser pages remain independently owned, while
+the current OpenCode route stays mounted underneath the browser workspace.
 
-Additional integration checks are:
+If a page Presentation fails, the plugin retries it and can replace only that Shared Browser Page. If Electron
+disconnects, it retires the Browser Generation, launches a clean replacement, and refreshes the DevTools endpoint
+without replacing the stable controller or MCP names.
+
+Contributor-level lifecycle, identity, and Effect boundaries are documented in
+[`CONTEXT.md`](https://github.com/neriousy/opencode-browser/blob/main/CONTEXT.md).
+
+## Resource use
+
+Electron's fixed main, GPU, network-service, profile, and DevTools cost is paid once per Browser Generation. Each
+additional tab adds a page renderer; only the selected visible page pays active Presentation cost.
+
+On Apple M5/macOS with a 960×600 animated page:
+
+| State                                  | Electron memory |          Electron CPU | Bun + Electron memory |
+| -------------------------------------- | --------------: | --------------------: | --------------------: |
+| Hidden/no Presentation, 1 fps idle cap |     223–225 MiB | 0.25–0.6% of one core |           276–278 MiB |
+| Active Presentation, 30 fps            |     227–232 MiB |    26–29% of one core |           281–283 MiB |
+
+This short measurement covers the real bitmap-to-RGBA-file path but excludes Ghostty's image storage and a full
+OpenCode host baseline. Real websites, video, WebGL, extra tabs, viewport size, and terminal image storage can use more.
+
+Raw frame traffic scales with `width × height × 4 × frameRate`. At 30 fps, 960×600 is about 66 MiB/s and
+1920×1080 is about 237 MiB/s. Raising the rate to 60 doubles those upper bounds. Lower `frameRate` first when reducing
+active CPU or file traffic.
+
+## Troubleshooting and limitations
+
+- **No browser appears:** run `/browser`, then check OpenCode's **Plugins** view for an activation error.
+- **First activation is slow:** Electron may be provisioning its platform binary after lifecycle scripts were skipped.
+- **Blank surface:** use a direct local Kitty-capable terminal and OpenCode's alternate-screen renderer; multiplexers
+  and remote attachment are unsupported.
+- **Input goes to OpenCode:** click the page or use `/browser` to focus the Browser Surface; `Ctrl-L` intentionally
+  focuses the address field.
+- **MCP registration fails:** remove or rename pre-existing servers called `opencode-browser-control` or
+  `opencode-browser-devtools`. The plugin will not overwrite them.
+- **Duplicate plugin behavior:** configure the package once. Do not combine `cli.json` registration with a local
+  auto-discovered copy.
+
+Page-created popup windows, browser permission prompts, remote rendering, and terminal multiplexers are not supported.
+
+## Cleanup and security
+
+Hiding the workspace keeps Electron ready. Deactivating the plugin from OpenCode's **Plugins** view—or removing it from
+`cli.json` and restarting—removes the app slot and both MCP registrations, closes the authenticated controller, and
+closes Electron.
+
+Electron's DevTools server and the controller bind only to loopback. The controller requires a random bearer token
+passed only to its stdio sidecar, bounds request bodies and concurrent work, and accepts only HTTP(S) navigation.
+Treat the configured persistent browser profile as sensitive because an attached DevTools agent can inspect its cookies
+and storage.
+
+## Local development
 
 ```sh
+git clone https://github.com/neriousy/opencode-browser.git
+cd opencode-browser
+bun install
+bun run check
 bun run test:packed
 bun run test:mcp
 ```
 
-`test:packed` runs a host-runtime smoke test against a sibling `../opencode` checkout. Set
-`OPENCODE_REPO=/absolute/path/to/opencode` when the V2 checkout is elsewhere. `test:mcp` launches the real background
-Electron runtime and the directly installed Chrome DevTools MCP.
+To load a checkout, build it and point `plugins` at its exported file:
 
-## Cleanup and security
+```json
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-browser/dist/tui.js",
+      "options": {
+        "url": "https://example.com"
+      }
+    }
+  ]
+}
+```
 
-**Remove browser tabs from strip** hides the browser workspace; it intentionally keeps the Managed Browser Runtime and
-its pages ready for a fast reopen. The `×` on an individual browser page closes that Shared Browser Page. To stop the
-browser completely, deactivate `opencode-browser` from OpenCode's **Plugins** view, or remove it from `cli.json` and
-restart `opencode2`.
+Launch `opencode2` from the project you want the agent to operate on. Do not also place the plugin under
+`.opencode/plugins/tui`, because local auto-discovery would load it a second time.
 
-Plugin deactivation unregisters its app slot, removes both runtime MCP registrations, closes the authenticated loopback
-controller, and closes Electron. Cleanup is idempotent and bounded so a stuck MCP removal cannot hang TUI shutdown.
+`bun run test:packed` uses a sibling `../opencode` checkout by default. Set
+`OPENCODE_REPO=/absolute/path/to/opencode` when that checkout is elsewhere. `bun run test:mcp` launches the real
+Electron runtime and directly installed Chrome DevTools MCP.
 
-Electron uses a fresh temporary profile unless a dedicated persistent profile is configured. Its DevTools server binds
-only to loopback. The controller also binds only to `127.0.0.1`, requires a random bearer token passed only to its stdio
-sidecar, bounds input-driven work, and accepts only HTTP(S) navigation.
-
-## Publishing
+Release verification:
 
 ```sh
 bun run check
@@ -266,7 +274,3 @@ bun run test:packed
 bun run test:mcp
 npm publish --access public
 ```
-
-The TUI build bundles `opentui-browser` and its Electron sidecar while keeping Electron, OpenCode, OpenTUI, Effect, and
-Solid host runtimes external where required. Chrome DevTools MCP is shipped as a direct dependency, so runtime startup
-does not depend on `npx`.
