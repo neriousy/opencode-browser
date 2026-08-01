@@ -21,13 +21,14 @@ type BrowserTabItem =
     }
   | {
       readonly type: "browser"
-      readonly id: "browser"
-      readonly title: "Browser"
+      readonly id: string
+      readonly title: string
       readonly active: boolean
       readonly busy: boolean
       readonly attention: false
       readonly unread?: undefined
       readonly select: () => void
+      readonly close: () => void
     }
 
 export function createBrowserTabSlot(
@@ -268,8 +269,8 @@ export function BrowserWorkspace(props: {
       },
       {
         id: "browser.close",
-        title: "Close browser tab",
-        description: "Remove the Browser tab while keeping the plugin ready to reopen",
+        title: "Remove browser tabs from strip",
+        description: "Remove every browser page from the tab strip while keeping Chromium ready to reopen",
         group: "Browser",
         palette: true,
         bind: false,
@@ -422,7 +423,13 @@ export function BrowserWorkspace(props: {
   return (
     <>
       <Show when={showStrip()}>
-        <BrowserTabStrip context={props.context} tab={props.tab} snapshot={snapshot} />
+        <BrowserTabStrip
+          context={props.context}
+          tab={props.tab}
+          controller={props.controller}
+          snapshot={snapshot}
+          sessionSnapshot={sessionSnapshot}
+        />
       </Show>
       <Show when={snapshot().active}>
         <box
@@ -435,7 +442,6 @@ export function BrowserWorkspace(props: {
           backgroundColor={props.context.theme.background.default}
           flexDirection="column"
         >
-          <BrowserPageTabStrip context={props.context} controller={props.controller} snapshot={sessionSnapshot} />
           <Show when={selectedPage()} keyed>
             {(page) => (
               <>
@@ -639,109 +645,6 @@ function BrowserToolbarButton(props: {
   )
 }
 
-function BrowserPageTabStrip(props: {
-  readonly context: Context
-  readonly controller: BrowserTabController
-  readonly snapshot: () => ReturnType<BrowserSession["snapshot"]>
-}) {
-  const dimensions = useTerminalDimensions()
-  const [hovered, setHovered] = createSignal<string>()
-  const width = () =>
-    Math.max(8, Math.min(28, Math.floor((dimensions().width - 4) / Math.max(1, props.snapshot().tabs.length))))
-  const showError = (error: unknown) =>
-    props.context.ui.toast.show({
-      variant: "error",
-      title: "Browser tab",
-      message: error instanceof Error ? error.message : String(error),
-    })
-
-  return (
-    <box
-      height={1}
-      flexGrow={0}
-      flexShrink={0}
-      flexDirection="row"
-      backgroundColor={props.context.theme.background.default}
-      onMouseDown={(event) => event.stopPropagation()}
-      onMouseUp={(event) => event.stopPropagation()}
-    >
-      <For each={props.snapshot().tabs}>
-        {(item) => {
-          const selected = () => item.targetId === props.snapshot().selectedTargetId
-          return (
-            <box
-              width={width()}
-              minWidth={8}
-              height={1}
-              flexShrink={1}
-              flexDirection="row"
-              backgroundColor={
-                selected() || hovered() === item.targetId
-                  ? props.context.theme.background.surface.offset
-                  : props.context.theme.background.default
-              }
-              onMouseOver={() => setHovered(item.targetId)}
-              onMouseOut={() => setHovered(undefined)}
-              onMouseDown={(event) => event.stopPropagation()}
-              onMouseUp={(event) => {
-                event.stopPropagation()
-                try {
-                  props.controller.selectTab(item.targetId)
-                } catch (error) {
-                  showError(error)
-                }
-              }}
-            >
-              <text
-                width={2}
-                fg={item.loading ? props.context.theme.text.action.primary.default : props.context.theme.text.subdued}
-                selectable={false}
-              >
-                {item.loading ? "● " : "  "}
-              </text>
-              <text
-                minWidth={1}
-                flexGrow={1}
-                fg={selected() ? props.context.theme.text.default : props.context.theme.text.subdued}
-                attributes={selected() ? TextAttributes.BOLD : undefined}
-                selectable={false}
-                wrapMode="none"
-                truncate
-              >
-                {browserPageLabel(item.title, item.url)}
-              </text>
-              <text
-                width={2}
-                fg={props.context.theme.text.subdued}
-                selectable={false}
-                onMouseDown={(event) => event.stopPropagation()}
-                onMouseUp={(event) => {
-                  event.stopPropagation()
-                  void props.controller.closeTab(item.targetId).catch(showError)
-                }}
-              >
-                ×
-              </text>
-            </box>
-          )
-        }}
-      </For>
-      <text
-        width={4}
-        fg={props.context.theme.text.subdued}
-        selectable={false}
-        onMouseDown={(event) => event.stopPropagation()}
-        onMouseUp={(event) => {
-          event.stopPropagation()
-          void props.controller.newTab().catch(showError)
-        }}
-      >
-        ＋
-      </text>
-    </box>
-  )
-}
-
 function browserPageLabel(title: string, url: string): string {
   const cleanTitle = title.replace(/[\u0000-\u001f\u007f]/gu, " ").trim()
   if (cleanTitle) return cleanTitle
@@ -756,7 +659,9 @@ function browserPageLabel(title: string, url: string): string {
 function BrowserTabStrip(props: {
   readonly context: Context
   readonly tab: BrowserTabState
+  readonly controller: BrowserTabController
   readonly snapshot: () => ReturnType<BrowserTabState["snapshot"]>
+  readonly sessionSnapshot: () => ReturnType<BrowserSession["snapshot"]>
 }) {
   const dimensions = useTerminalDimensions()
   const [hovered, setHovered] = createSignal<string>()
@@ -816,21 +721,46 @@ function BrowserTabStrip(props: {
                 },
               ]
             : []
-    return [
-      ...fallback,
-      ...sessions,
-      {
+    const browserTabs: BrowserTabItem[] = props.snapshot().open
+      ? props.sessionSnapshot().tabs.map((item) => ({
+          type: "browser",
+          id: `browser:${item.targetId}`,
+          title: browserPageLabel(item.title, item.url),
+          active: props.snapshot().active && item.targetId === props.sessionSnapshot().selectedTargetId,
+          busy:
+            item.loading || (props.snapshot().loading && item.targetId === props.sessionSnapshot().selectedTargetId),
+          attention: false,
+          select() {
+            try {
+              props.controller.selectTab(item.targetId)
+            } catch (error) {
+              showBrowserTabError(props.context, error)
+            }
+          },
+          close() {
+            void props.controller
+              .closeTab(item.targetId)
+              .catch((error: unknown) => showBrowserTabError(props.context, error))
+          },
+        }))
+      : []
+    if (props.snapshot().open && browserTabs.length === 0) {
+      browserTabs.push({
         type: "browser",
-        id: "browser",
+        id: "browser:pending",
         title: "Browser",
         active: props.snapshot().active,
-        busy: props.snapshot().loading,
+        busy: true,
         attention: false,
         select: props.tab.show,
-      },
-    ]
+        close: props.tab.close,
+      })
+    }
+    return [...fallback, ...sessions, ...browserTabs]
   })
-  const width = () => Math.max(6, Math.min(32, Math.floor(dimensions().width / Math.max(1, items().length))))
+  const addButtonWidth = () => (props.snapshot().open ? 4 : 0)
+  const width = () =>
+    Math.max(6, Math.min(32, Math.floor((dimensions().width - addButtonWidth()) / Math.max(1, items().length))))
 
   return (
     <box
@@ -856,6 +786,7 @@ function BrowserTabStrip(props: {
           }
           return (
             <box
+              id={item.type === "browser" ? `opencode-browser-tab-${item.id.slice("browser:".length)}` : undefined}
               width={width()}
               height={1}
               flexShrink={1}
@@ -894,12 +825,17 @@ function BrowserTabStrip(props: {
               </text>
               <Show when={item.type === "browser"}>
                 <text
+                  id={
+                    item.type === "browser"
+                      ? `opencode-browser-tab-close-${item.id.slice("browser:".length)}`
+                      : undefined
+                  }
                   width={2}
                   fg={props.context.theme.text.subdued}
                   selectable={false}
                   onMouseUp={(event) => {
                     event.stopPropagation()
-                    props.tab.close()
+                    if (item.type === "browser") item.close()
                   }}
                 >
                   ×
@@ -909,8 +845,31 @@ function BrowserTabStrip(props: {
           )
         }}
       </For>
+      <Show when={props.snapshot().open}>
+        <text
+          id="opencode-browser-tab-new"
+          width={4}
+          fg={props.context.theme.text.subdued}
+          selectable={false}
+          onMouseDown={(event) => event.stopPropagation()}
+          onMouseUp={(event) => {
+            event.stopPropagation()
+            void props.controller.newTab().catch((error: unknown) => showBrowserTabError(props.context, error))
+          }}
+        >
+          ＋
+        </text>
+      </Show>
     </box>
   )
+}
+
+function showBrowserTabError(context: Context, error: unknown): void {
+  context.ui.toast.show({
+    variant: "error",
+    title: "Browser tab",
+    message: error instanceof Error ? error.message : String(error),
+  })
 }
 
 export function BrowserSurface(props: {
@@ -937,8 +896,6 @@ export function BrowserSurface(props: {
     border: true,
     borderColor: props.context.theme.border.default,
     focusedBorderColor: props.context.theme.text.action.primary.focused,
-    title: " browser ",
-    titleColor: props.context.theme.text.action.primary.default,
     bottomTitle: BROWSER_IDLE_FOOTER,
     bottomTitleAlignment: "right",
     onKeyDown(key) {

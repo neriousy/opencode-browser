@@ -68,7 +68,7 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
   "mouse": true,
   "plugins": [
     {
-      "package": "@neriousy/opencode-browser@0.3.1",
+      "package": "@neriousy/opencode-browser@0.3.2",
       "options": {
         "url": "https://example.com"
       }
@@ -78,10 +78,10 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
 ```
 
 OpenCode resolves the package's `./tui` export, so there is no separate MCP or server-plugin installation step. If no
-options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.3.1"]` form also works.
+options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.3.2"]` form also works.
 
-Native session tabs are optional in OpenCode, but enabling them is recommended: the plugin can then keep the Browser
-item beside the session items after you return to OpenCode. Mouse capture defaults to enabled; the explicit `mouse`
+Native session tabs are optional in OpenCode, but enabling them is recommended: the plugin can then keep each Chromium
+page beside the session items after you return to OpenCode. Mouse capture defaults to enabled; the explicit `mouse`
 setting above documents the required behavior.
 
 Supported plugin options are:
@@ -115,13 +115,13 @@ Restart `opencode2` after changing the package or its options.
 - Press `Ctrl-Shift-R`/`Cmd-Shift-R`, or choose **Reset browser page**, to replace an unresponsive Chromium target.
 - Press `Ctrl-Shift-B`, select **Return to OpenCode**, or click an OpenCode session tab to hide the browser without
   closing Chrome.
-- Click the Browser item's `×`, or choose **Close browser tab**, to remove the Browser item. `/browser` reopens it with
-  the same Chromium tabs.
+- Click a browser page's `×` to close that Chromium target. Choose **Remove browser tabs from strip** to hide every
+  browser page item without closing Chrome; `/browser` restores them.
 
 Clicks, hover states, typing, pasting, page scrolling, and link navigation are forwarded to Chrome. During a main-frame
-navigation, the selected Chromium tab and fixed-width toolbar status show a loading indicator. Links using
-`target="_blank"` and `window.open()` are adopted as real Chromium tabs and selected in the TUI; closing a page selects
-its adjacent tab, and closing the final page creates a fresh welcome tab.
+navigation, that page's top-level tab and the fixed-width toolbar status show a loading indicator. Links using
+`target="_blank"` and `window.open()` are adopted as top-level browser tabs and selected in the TUI; closing a page
+selects its adjacent tab, and closing the final page creates a fresh welcome tab.
 
 If a Presentation start times out, the plugin first retries it on the same Shared Browser Page and then replaces only
 that target if it is still unresponsive. If the root CDP connection dies, the plugin retires the entire generation,
@@ -130,13 +130,14 @@ waits for its Chrome process and profile cleanup, launches a fresh generation, a
 ### What “browser tab” means in V2
 
 OpenCode V2's public `ui.tabs` API currently exposes session tabs only; it does not let a plugin register an arbitrary
-native tab. This plugin therefore uses the global app slot to render a composite strip containing the host session tabs
-and a Browser item, with the browser surface layered over the content area.
+native tab. This plugin therefore uses the global app slot to render one composite strip containing both host sessions
+and individual Chromium pages, with the selected browser page layered over the content area. Browser page labels and
+loading state update live from CDP.
 
 The result behaves like a browser tab for the normal workflow: the current home/session route stays mounted, session
-tabs remain clickable, focus is restored when the browser hides, and changing the host route hides the browser. It is
-not a native session-tab object, so host tab persistence, drag/reorder, session close semantics, and native tab
-shortcuts do not apply to the outer Browser item. Inside it, the plugin owns a real multi-target Chromium tab strip.
+tabs remain clickable, focus is restored when the browser hides, and changing the host route hides the browser. Browser
+pages are not native session-tab objects, so host persistence, drag/reorder, and session close semantics do not apply
+to them; the plugin owns their selection and lifecycle in the shared strip.
 
 `opentui-browser` owns CDP target discovery, popup attachment, page metadata, Presentation lifetime, and target cleanup.
 This package owns tab order and selection, browser chrome, shortcuts, OpenCode visibility, and agent-facing tab policy.
@@ -209,7 +210,7 @@ opencode2
 
 Open the command palette and choose **Plugins** to confirm that `opencode-browser` is active, then run `/browser`.
 Useful manual checks are clicking and hovering a link, quickly reversing scroll direction, opening a `_blank` link,
-closing and cycling inner tabs, following a link while watching the loading state, editing the address while an agent
+closing and cycling browser tabs, following a link while watching the loading state, editing the address while an agent
 navigates another tab, switching to a session tab and back, and asking an agent to call both MCP servers.
 
 For an isolated test, place the same JSON in a temporary directory as `cli.json` and launch with
@@ -230,8 +231,8 @@ pinned Chrome DevTools MCP.
 
 ## Cleanup and security
 
-**Close browser tab** only closes the outer browser surface; it intentionally keeps Chrome and its pages ready for a
-fast reopen. The `×` in an inner Chromium tab closes that real target. To stop the browser completely, deactivate
+**Remove browser tabs from strip** hides the browser workspace; it intentionally keeps Chrome and its pages ready for a
+fast reopen. The `×` on an individual browser page closes that real target. To stop the browser completely, deactivate
 `opencode-browser` from OpenCode's **Plugins** view, or remove it from `cli.json` and restart `opencode2`.
 
 Plugin deactivation unregisters its app slot, removes the two runtime MCP registrations, closes the authenticated

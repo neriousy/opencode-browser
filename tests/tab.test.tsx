@@ -5,7 +5,7 @@ import type { Context } from "@opencode-ai/plugin/tui/context"
 import { BoxRenderable, InputRenderable, RGBA } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
-import type { BrowserRenderable } from "opentui-browser"
+import type { BrowserRenderable, BrowserRenderableOptions } from "opentui-browser"
 import { Show, createSignal } from "solid-js"
 import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
@@ -59,23 +59,40 @@ function fakePage(events: string[] = []): BrowserSessionPage {
 function fakeSession(
   page: BrowserSessionPage,
   events: string[] = [],
-): BrowserSession & { updatePage(update: Partial<Pick<BrowserSessionPage, "url" | "loading">>): void } {
+): BrowserSession & {
+  updatePage(update: Partial<Pick<BrowserSessionPage, "title" | "url" | "loading">>): void
+  addPage(nextPage: BrowserSessionPage): void
+} {
   const listeners = new Set<(snapshot: ReturnType<BrowserSession["snapshot"]>) => void>()
+  const pages: BrowserSessionPage[] = [page]
+  let selectedTargetId = page.targetId
   const snapshot = () => ({
-    tabs: [{ targetId: page.targetId, title: page.title, url: page.url, loading: page.loading }],
-    selectedTargetId: page.targetId,
+    tabs: pages.map((item) => ({
+      targetId: item.targetId,
+      title: item.title,
+      url: item.url,
+      loading: item.loading,
+    })),
+    selectedTargetId,
   })
+  const notify = () => {
+    const next = snapshot()
+    for (const listener of listeners) listener(next)
+  }
   return {
     snapshot,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    selectedPage: () => page,
-    page: (targetId) => (targetId === page.targetId ? page : undefined),
+    selectedPage: () => pages.find((item) => item.targetId === selectedTargetId),
+    page: (targetId) => pages.find((item) => item.targetId === targetId),
     select: (targetId) => {
       events.push(`select:${targetId}`)
-      return targetId === page.targetId
+      if (!pages.some((item) => item.targetId === targetId)) return false
+      selectedTargetId = targetId
+      notify()
+      return true
     },
     cycle: (direction) => {
       events.push(`cycle:${direction}`)
@@ -97,13 +114,16 @@ function fakeSession(
     dispose() {},
     updatePage(update) {
       Object.assign(page, update)
-      const next = snapshot()
-      for (const listener of listeners) listener(next)
+      notify()
+    },
+    addPage(nextPage) {
+      pages.push(nextPage)
+      notify()
     },
   }
 }
 
-test("v2 app slot renders a persistent Browser tab over the session strip without changing routes", async () => {
+test("v2 app slot integrates live Chromium pages into the OpenCode tab strip", async () => {
   const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
   setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
   const tab = createBrowserTabState()
@@ -191,14 +211,14 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
           surfaceRenders += 1
           return (
             <box width="100%" height="100%">
-              <text>OpenCode Browser</text>
+              <text>Embedded page</text>
             </box>
           )
         })(),
     })
     await render(() => slot({}), setup.renderer)
     await setup.flush()
-    expect(setup.captureCharFrame()).not.toContain("Browser")
+    expect(setup.captureCharFrame()).not.toContain("Example")
     expect(surfaceRenders).toBe(0)
     expect(layers).toHaveLength(2)
 
@@ -206,8 +226,10 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     await setup.flush()
     const active = setup.captureCharFrame()
     expect(active).toContain("Agent session")
-    expect(active).toContain("Browser")
-    expect(active).toContain("OpenCode Browser")
+    expect(active).toContain("Embedded page")
+    expect(active.split("\n")[0]).toContain("Example")
+    expect(active.split("\n")[0]).not.toContain("Browser")
+    expect(active.split("\n")[1]).not.toContain("Example")
     const address = setup.renderer.root.findDescendantById("opencode-browser-address")
     expect(address).toBeInstanceOf(InputRenderable)
     expect((address as InputRenderable).value).toBe("https://example.com")
@@ -227,6 +249,10 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     session.updatePage({ loading: false })
     await setup.flush()
     expect(address?.width).toBe(addressWidth)
+    session.updatePage({ title: "OpenCode Docs" })
+    await setup.flush()
+    expect(setup.captureCharFrame().split("\n")[0]).toContain("OpenCode Docs")
+    expect(setup.captureCharFrame().split("\n")[0]).not.toContain("Example")
 
     const browserLayerFactory = layers[1]
     if (!browserLayerFactory) throw new Error("Missing active browser keymap layer")
@@ -277,9 +303,48 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     expect(pushes).toBe(1)
     expect(routeReads).toBeGreaterThan(0)
 
+    const secondPage = fakePage(browserEvents)
+    Object.assign(secondPage, {
+      targetId: "target-2",
+      title: "MDN Docs",
+      url: "https://developer.mozilla.org",
+    })
+    session.addPage(secondPage)
+    await setup.flush()
+    const integratedTabs = setup.captureCharFrame().split("\n")[0]
+    expect(integratedTabs).toContain("OpenCode Docs")
+    expect(integratedTabs).toContain("MDN Docs")
+    expect(integratedTabs).toContain("＋")
+    expect(setup.captureCharFrame().split("\n")[1]).not.toContain("MDN Docs")
+
+    const secondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-target-2")
+    expect(secondBrowserTab).toBeDefined()
+    if (!secondBrowserTab) throw new Error("Missing integrated browser tab")
+    await setup.mockMouse.click(secondBrowserTab.x + 1, secondBrowserTab.y)
+    await setup.flush()
+    expect(browserEvents).toContain("select:target-2")
+    expect(setup.renderer.root.findDescendantById("opencode-browser-address")).toHaveProperty(
+      "value",
+      "https://developer.mozilla.org",
+    )
+
+    const closeSecondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-close-target-2")
+    expect(closeSecondBrowserTab).toBeDefined()
+    if (!closeSecondBrowserTab) throw new Error("Missing integrated browser tab close button")
+    await setup.mockMouse.click(closeSecondBrowserTab.x, closeSecondBrowserTab.y)
+    expect(browserEvents).toContain("close-tab:target-2")
+
+    const newBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-new")
+    expect(newBrowserTab).toBeDefined()
+    if (!newBrowserTab) throw new Error("Missing integrated browser new-tab button")
+    const newTabEventsBefore = browserEvents.filter((event) => event.startsWith("new-tab:")).length
+    await setup.mockMouse.click(newBrowserTab.x, newBrowserTab.y)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(browserEvents.filter((event) => event.startsWith("new-tab:"))).toHaveLength(newTabEventsBefore + 1)
+
     tab.hide()
     await setup.flush()
-    expect(setup.captureCharFrame()).toContain("Browser")
+    expect(setup.captureCharFrame().split("\n")[0]).toContain("OpenCode Docs")
     expect(pops).toBe(1)
 
     tab.show()
@@ -295,17 +360,17 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     await setup.flush()
     const tabsDisabled = setup.captureCharFrame()
     expect(tabsDisabled).toContain("OpenCode")
-    expect(tabsDisabled).toContain("Browser")
+    expect(tabsDisabled.split("\n")[0]).toContain("OpenCode Docs")
     expect(tabsDisabled).not.toContain("Agent session")
 
     tab.hide()
     await setup.flush()
-    expect(setup.captureCharFrame()).not.toContain("Browser")
+    expect(setup.captureCharFrame()).not.toContain("OpenCode Docs")
     expect(pops).toBe(3)
 
     tab.close()
     await setup.flush()
-    expect(setup.captureCharFrame()).not.toContain("Browser")
+    expect(setup.captureCharFrame()).not.toContain("OpenCode Docs")
   } finally {
     setup.renderer.destroy()
   }
@@ -348,6 +413,7 @@ test("the delayed browser surface preserves address focus without writing tab lo
     ui: { toast: { show() {} } },
   } as unknown as Context
   let addressInput: InputRenderable | undefined
+  let renderableOptions: BrowserRenderableOptions | undefined
   const [visible, setVisible] = createSignal(true)
 
   try {
@@ -365,6 +431,7 @@ test("the delayed browser surface preserves address focus without writing tab lo
               registerSurface={() => () => {}}
               shouldAutoFocus={() => !(addressInput?.focused ?? false)}
               createRenderable={(renderer, options) => {
+                renderableOptions = options
                 const surface = new BoxRenderable(
                   renderer,
                   options as unknown as ConstructorParameters<typeof BoxRenderable>[1],
@@ -397,6 +464,7 @@ test("the delayed browser surface preserves address focus without writing tab lo
 
     expect(addressInput?.focused).toBe(true)
     expect(loadingWrites).toEqual([])
+    expect(renderableOptions?.title).toBeUndefined()
   } finally {
     setVisible(false)
     await setup.flush()

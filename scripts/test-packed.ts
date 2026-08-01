@@ -355,9 +355,12 @@ async function runHostRuntimeSmoke(application: string) {
     await render(() => slot({}), slotSetup.renderer)
     await slotSetup.flush()
     const frame = slotSetup.captureCharFrame()
-    if (!frame.includes("Host session") || !frame.includes("Browser")) {
+    const topStrip = frame.split("\\n")[0] ?? ""
+    if (!topStrip.includes("Host session") || !topStrip.includes("Example") || !topStrip.includes("＋")) {
       process.exitCode = 1
-      throw new Error("V2 app slot did not render the browser tab with host session tabs: " + JSON.stringify(frame))
+      throw new Error(
+        "V2 app slot did not integrate the titled browser page with host session tabs: " + JSON.stringify(frame),
+      )
     }
     if (layers.length !== 2) {
       process.exitCode = 1

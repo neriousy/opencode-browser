@@ -24,7 +24,7 @@ import {
 
 const SHOW_TOOL = {
   name: "show",
-  description: "Select the existing OpenCode TUI Browser tab without creating a new Chrome page.",
+  description: "Show the selected Chromium page in OpenCode's integrated tab strip without creating a new page.",
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 const OPEN_TOOL = {
@@ -80,7 +80,7 @@ const MULTI_TAB_TOOL_DEFINITIONS = [
 ] as const
 const HIDE_TOOL = {
   name: "hide",
-  description: "Return to OpenCode without closing the Browser tab or its shared Chromium page.",
+  description: "Return to OpenCode without closing any Chromium page.",
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 const STATUS_TOOL = {
