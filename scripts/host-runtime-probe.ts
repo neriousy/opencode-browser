@@ -3,6 +3,7 @@ import { DEFAULT_THEME, resolveThemeDocument } from "@opencode-ai/theme/tui"
 import { BaseRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { onMount } from "solid-js"
+import { createBrowserSession } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
 import { createBrowserRoute } from "../src/route.js"
 import { createBrowserTabSlot } from "../src/tab.js"
@@ -17,4 +18,10 @@ export const runtimeIdentity = {
 
 export const createResolvedTheme = () => resolveThemeDocument(DEFAULT_THEME, "dark")
 
-export { createBrowserRoute, createBrowserTabController, createBrowserTabSlot, createBrowserTabState }
+export {
+  createBrowserRoute,
+  createBrowserSession,
+  createBrowserTabController,
+  createBrowserTabSlot,
+  createBrowserTabState,
+}

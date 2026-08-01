@@ -65,7 +65,7 @@ describe("browser controller", () => {
     const result = await setupResult.controller.open("example.com/path")
 
     expect(setupResult.urls).toEqual(["https://example.com/path"])
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       visible: true,
       pageTargetId: "cdp-target-1",
       currentUrl: "https://example.com/path",

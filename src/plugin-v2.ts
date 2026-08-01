@@ -1,17 +1,17 @@
 import type { Plugin } from "@opencode-ai/plugin/tui"
 import type { Slot } from "@opencode-ai/plugin/tui/context"
+import { ChromiumBrowser, type ChromiumLaunchOptions } from "opentui-browser"
 import {
-  ChromiumBrowser,
-  type BrowserPage,
-  type ChromiumLaunchOptions,
-  type ChromiumPageOptions,
-} from "opentui-browser"
+  createBrowserSession,
+  type BrowserSession,
+  type BrowserSessionPage,
+  type BrowserSessionSource,
+} from "./browser-session.js"
 import {
   createBrowserTabController,
   createBrowserTabState,
   type BrowserTabController,
   type BrowserTabState,
-  type ControlledBrowserTabPage,
 } from "./browser-tab.js"
 import { BROWSER_MCP_NAMES, MCP_DISCONNECT_TIMEOUT_MS } from "./constants.js"
 import { startBrowserControlServer, type BrowserControlHandlers, type BrowserControlServer } from "./control.js"
@@ -27,11 +27,10 @@ import {
 import { parseBrowserPluginOptions } from "./options.js"
 import { createBrowserTabSlot } from "./tab.js"
 
-export type SharedBrowserPageV2 = BrowserPage & ControlledBrowserTabPage
+export type SharedBrowserPageV2 = BrowserSessionPage
 
-export type SharedBrowserV2 = {
+export type SharedBrowserV2 = BrowserSessionSource & {
   readonly webSocketEndpoint: string
-  newPage: (options?: ChromiumPageOptions) => Promise<SharedBrowserPageV2>
   close: () => void | Promise<void>
 }
 
@@ -40,7 +39,7 @@ export type BrowserPluginV2Dependencies = {
   startControlServer: (handlers: BrowserControlHandlers) => Promise<BrowserControlServer>
   slotFactory: (
     context: Plugin.Context,
-    page: BrowserPage,
+    session: BrowserSession,
     tab: BrowserTabState,
     controller: BrowserTabController,
   ) => Slot<"app">
@@ -56,6 +55,7 @@ export type BrowserPluginV2Dependencies = {
 export type BrowserPluginV2Runtime = {
   browser: SharedBrowserV2
   page: SharedBrowserPageV2
+  session: BrowserSession
   control: BrowserControlServer
   tab: BrowserTabState
   controller: BrowserTabController
@@ -88,6 +88,7 @@ export async function initializeBrowserPluginV2(
   let browser: SharedBrowserV2 | undefined
   let page: SharedBrowserPageV2 | undefined
   let control: BrowserControlServer | undefined
+  let session: BrowserSession | undefined
   let disposing: Promise<void> | undefined
 
   const unregisterAll = () => {
@@ -102,6 +103,7 @@ export async function initializeBrowserPluginV2(
     if (disposing) return disposing
     disposing = (async () => {
       unregisterAll()
+      session?.dispose()
       const tasks: Promise<unknown>[] = []
       if (attemptedMcpNames.length) {
         tasks.push(
@@ -126,13 +128,19 @@ export async function initializeBrowserPluginV2(
     browser = await dependencies.launchBrowser({
       executablePath: options.chromeExecutablePath,
       args: options.chromeArgs,
+      userDataDirectory: options.userDataDirectory,
+      managedCacheDirectory: options.managedCacheDirectory,
     })
     page = await browser.newPage({ url: options.url })
+    session = createBrowserSession(browser, page, options.url)
     const tab = createBrowserTabState()
-    if (page.onNavigationStateChange) {
-      unregister.push(page.onNavigationStateChange((state) => tab.setLoading(state.loading)))
-    }
-    const controller = createBrowserTabController(tab, page, options.url)
+    unregister.push(
+      session.subscribe((snapshot) => {
+        const selected = snapshot.tabs.find((item) => item.targetId === snapshot.selectedTargetId)
+        tab.setLoading(selected?.loading ?? false)
+      }),
+    )
+    const controller = createBrowserTabController(tab, session, options.url)
     control = await dependencies.startControlServer(controller)
     const registrations = dependencies.registrations(browser.webSocketEndpoint, control, {
       nodeCommand: options.nodeCommand,
@@ -145,10 +153,11 @@ export async function initializeBrowserPluginV2(
       await dependencies.addMcp(context, location, registration)
     }
 
-    unregister.push(context.ui.slot("app", dependencies.slotFactory(context, page, tab, controller)))
+    unregister.push(context.ui.slot("app", dependencies.slotFactory(context, session, tab, controller)))
     return {
       browser,
       page,
+      session,
       control,
       tab,
       controller,

@@ -7,7 +7,10 @@ import { initializeBrowserPluginV2, type BrowserPluginV2Dependencies, type Share
 function fakePage(events?: string[]) {
   return {
     targetId: "target-1",
+    title: "Example",
     url: "https://example.com",
+    loading: false,
+    closed: false,
     async startScreencast() {},
     async stopScreencast() {},
     async setViewport() {},
@@ -26,10 +29,12 @@ function fakePage(events?: string[]) {
     async insertText() {},
     async dispatchMouseEvent() {},
     async close() {},
-    onNavigationStateChange(listener: (state: { url: string; loading: boolean }) => void) {
-      events?.push("page:navigation:subscribe")
-      listener({ url: "https://example.com", loading: false })
-      return () => events?.push("page:navigation:off")
+    onStateChange(listener: (state: { targetId: string; title: string; url: string; loading: boolean }) => void) {
+      events?.push("page:state:subscribe")
+      listener({ targetId: "target-1", title: "Example", url: "https://example.com", loading: false })
+      return () => {
+        events?.push("page:state:off")
+      }
     },
   }
 }
@@ -52,12 +57,24 @@ function fakeContext(events: string[], options: Record<string, unknown> = {}) {
 }
 
 function fakeBrowser(events: string[], pages: ChromiumPageOptions[]): SharedBrowserV2 {
+  const browserPages: ReturnType<typeof fakePage>[] = []
+  const listeners = new Set<Parameters<SharedBrowserV2["onPageLifecycle"]>[0]>()
   return {
     webSocketEndpoint: "ws://127.0.0.1:9222/devtools/browser/browser-1",
+    get pages() {
+      return browserPages
+    },
+    onPageLifecycle(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
     async newPage(options) {
       pages.push(options ?? {})
       events.push("page:new")
-      return fakePage(events)
+      const page = fakePage(events)
+      browserPages.push(page)
+      for (const listener of listeners) listener({ type: "created", page })
+      return page
     },
     async close() {
       events.push("browser:close")
@@ -76,7 +93,9 @@ function dependencies(
       events.push(`mcp:assert:${location.workspaceID}:${names.join(",")}`)
     },
     async launchBrowser(options) {
-      events.push(`browser:launch:${options.executablePath ?? "default"}`)
+      events.push(
+        `browser:launch:${options.executablePath ?? "default"}:${options.userDataDirectory ?? "temporary"}:${options.managedCacheDirectory ?? "default-cache"}`,
+      )
       return fakeBrowser(events, pages)
     },
     async startControlServer() {
@@ -121,6 +140,8 @@ describe("v2 TUI plugin initialization", () => {
     const setup = fakeContext(events, {
       url: "example.com/start",
       chromeExecutablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      userDataDirectory: "/tmp/opencode-browser-profile",
+      managedCacheDirectory: "/tmp/opencode-browser-chrome",
     })
     const runtime = await initializeBrowserPluginV2(setup.context, dependencies(events, pages))
 
@@ -131,9 +152,9 @@ describe("v2 TUI plugin initialization", () => {
     expect(runtime.tab.snapshot()).toEqual({ open: true, active: true, loading: false })
     expect(events).toEqual([
       `mcp:assert:workspace-1:${CONTROL_MCP_NAME},${DEVTOOLS_MCP_NAME}`,
-      "browser:launch:/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "browser:launch:/Applications/Google Chrome.app/Contents/MacOS/Google Chrome:/tmp/opencode-browser-profile:/tmp/opencode-browser-chrome",
       "page:new",
-      "page:navigation:subscribe",
+      "page:state:subscribe",
       "control:start",
       `mcp:own:${CONTROL_MCP_NAME}`,
       `mcp:add:${CONTROL_MCP_NAME}`,
@@ -146,7 +167,7 @@ describe("v2 TUI plugin initialization", () => {
     await runtime.dispose()
     expect(events.slice(-5)).toEqual([
       "slot:off",
-      "page:navigation:off",
+      "page:state:off",
       `mcp:remove:workspace-1:${CONTROL_MCP_NAME},${DEVTOOLS_MCP_NAME}`,
       "control:close",
       "browser:close",

@@ -176,27 +176,35 @@ export type BrowserRouteView = {
 }
 
 export function createBrowserViewTransitions() {
-  let tail = Promise.resolve()
-
-  const enqueue = <Value>(operation: () => Value | Promise<Value>) => {
-    const result = tail.then(operation, operation)
-    tail = result.then(
-      () => {},
-      () => {},
-    )
-    return result
-  }
+  let cleanupBarrier = Promise.resolve()
 
   return {
-    mount(view: BrowserRouteView, disposed: () => boolean) {
-      return enqueue(async () => {
+    mount(view: BrowserRouteView, disposed: () => boolean, shouldAutoFocus: () => boolean = () => true) {
+      const ready = cleanupBarrier
+      return ready.then(async () => {
         if (disposed()) return
-        await view.start()
-        if (!disposed()) view.focus()
+        try {
+          await view.start()
+        } catch (error) {
+          if (disposed()) return
+          throw error
+        }
+        if (!disposed() && shouldAutoFocus()) view.focus()
       })
     },
     unmount(view: BrowserRouteView) {
-      return enqueue(() => view.close())
+      let close: Promise<void>
+      try {
+        close = Promise.resolve(view.close())
+      } catch (error) {
+        close = Promise.reject(error)
+      }
+      const settledClose = close.then(
+        () => {},
+        () => {},
+      )
+      cleanupBarrier = Promise.all([cleanupBarrier, settledClose]).then(() => {})
+      return close
     },
   }
 }

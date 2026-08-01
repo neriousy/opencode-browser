@@ -1,5 +1,83 @@
 import { describe, expect, test } from "bun:test"
+import type { ChromiumNavigationResult } from "opentui-browser"
+import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
+
+function singlePageSession(page: BrowserSessionPage, events: string[] = []): BrowserSession {
+  return {
+    snapshot: () => ({
+      tabs: [
+        {
+          targetId: page.targetId,
+          title: page.title,
+          url: page.url,
+          loading: page.loading,
+          ...(page.openerTargetId === undefined ? {} : { openerTargetId: page.openerTargetId }),
+        },
+      ],
+      selectedTargetId: page.targetId,
+    }),
+    subscribe: () => () => {},
+    selectedPage: () => page,
+    page: (targetId) => (targetId === page.targetId ? page : undefined),
+    select: (targetId) => targetId === page.targetId,
+    cycle: (direction) => {
+      events.push(`cycle:${direction}`)
+      return page
+    },
+    newTab: async () => page,
+    closeTab: async (targetId) => targetId === undefined || targetId === page.targetId,
+    async settle() {},
+    dispose() {},
+  }
+}
+
+function controlledPage(input: {
+  getUrl: () => string
+  goto: (url: string) => Promise<ChromiumNavigationResult>
+  events?: string[]
+}): BrowserSessionPage {
+  return {
+    targetId: "cdp-target-1",
+    title: "Browser",
+    get url() {
+      return input.getUrl()
+    },
+    loading: false,
+    closed: false,
+    onStateChange(listener) {
+      listener({
+        targetId: this.targetId,
+        title: this.title,
+        url: this.url,
+        loading: this.loading,
+      })
+      return () => {}
+    },
+    goto: input.goto,
+    async reload() {
+      input.events?.push("reload")
+    },
+    async goBack() {
+      input.events?.push("back")
+      return false
+    },
+    async goForward() {
+      input.events?.push("forward")
+      return false
+    },
+    async stop() {
+      input.events?.push("stop")
+    },
+    async startScreencast() {},
+    async stopScreencast() {},
+    async setViewport() {},
+    async dispatchKeyEvent() {},
+    async insertText() {},
+    async dispatchMouseEvent() {},
+    async close() {},
+  }
+}
 
 function setup() {
   const tab = createBrowserTabState()
@@ -7,17 +85,16 @@ function setup() {
   let pageUrl = "data:text/html,OpenCode%20Browser#opencode-browser"
   const controller = createBrowserTabController(
     tab,
-    {
-      targetId: "cdp-target-1",
-      get url() {
-        return pageUrl
-      },
-      async goto(url) {
-        urls.push(url)
-        pageUrl = url
-        return {}
-      },
-    },
+    singlePageSession(
+      controlledPage({
+        getUrl: () => pageUrl,
+        async goto(url) {
+          urls.push(url)
+          pageUrl = url
+          return {}
+        },
+      }),
+    ),
     pageUrl,
   )
   return {
@@ -62,17 +139,18 @@ describe("v2 browser tab controller", () => {
     const urls: string[] = []
     const controller = createBrowserTabController(
       tab,
-      {
-        targetId: "cdp-target-1",
-        url: "https://before.example",
-        async goto(url) {
-          urls.push(url)
-          await new Promise<void>((resolve) => {
-            release = resolve
-          })
-          return {}
-        },
-      },
+      singlePageSession(
+        controlledPage({
+          getUrl: () => "https://before.example",
+          async goto(url) {
+            urls.push(url)
+            await new Promise<void>((resolve) => {
+              release = resolve
+            })
+            return {}
+          },
+        }),
+      ),
       "https://before.example",
     )
 
@@ -90,13 +168,14 @@ describe("v2 browser tab controller", () => {
     const tab = createBrowserTabState()
     const controller = createBrowserTabController(
       tab,
-      {
-        targetId: "cdp-target-1",
-        url: "https://before.example",
-        async goto() {
-          throw new Error("navigation failed")
-        },
-      },
+      singlePageSession(
+        controlledPage({
+          getUrl: () => "https://before.example",
+          async goto() {
+            throw new Error("navigation failed")
+          },
+        }),
+      ),
       "https://before.example",
     )
 
@@ -121,5 +200,27 @@ describe("v2 browser tab controller", () => {
       currentUrl: "https://devtools.example/changed",
       expectedUrl: "data:text/html,OpenCode%20Browser#opencode-browser",
     })
+  })
+
+  test("owns browser history, reload, stop, and tab cycling actions", async () => {
+    const tab = createBrowserTabState()
+    const events: string[] = []
+    const page = controlledPage({
+      getUrl: () => "https://example.test",
+      goto: async () => ({}),
+      events,
+    })
+    const controller = createBrowserTabController(tab, singlePageSession(page, events), page.url)
+    controller.show()
+
+    await controller.back()
+    await controller.forward()
+    await controller.reload()
+    await controller.stop()
+    controller.cycleTab(1)
+    controller.cycleTab(-1)
+
+    expect(events).toEqual(["back", "forward", "reload", "stop", "cycle:1", "cycle:-1"])
+    expect(controller.status()).toMatchObject({ visible: true, pageTargetId: page.targetId })
   })
 })

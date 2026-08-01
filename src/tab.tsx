@@ -1,21 +1,12 @@
 import type { Context, Slot } from "@opencode-ai/plugin/tui/context"
-import { CliRenderEvents, TextAttributes, type Renderable } from "@opentui/core"
+import { CliRenderEvents, InputRenderable, TextAttributes, type Renderable } from "@opentui/core"
 import { useTerminalDimensions, type JSX } from "@opentui/solid"
-import {
-  BrowserRenderable,
-  type BrowserPage,
-  type BrowserRenderableOptions,
-  type ChromiumNavigationState,
-} from "opentui-browser"
+import { BrowserRenderable, type BrowserPage, type BrowserRenderableOptions } from "opentui-browser"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import type { BrowserSession, BrowserSessionPage } from "./browser-session.js"
 import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
 import { BROWSER_MODE } from "./constants.js"
-import {
-  BROWSER_IDLE_FOOTER,
-  createBrowserNavigationFooter,
-  createBrowserRouteNavigationOptions,
-  createBrowserViewTransitions,
-} from "./route.js"
+import { BROWSER_IDLE_FOOTER, createBrowserViewTransitions } from "./route.js"
 
 type BrowserTabItem =
   | {
@@ -41,13 +32,13 @@ type BrowserTabItem =
 
 export function createBrowserTabSlot(
   context: Context,
-  page: BrowserPage,
+  session: BrowserSession,
   tab: BrowserTabState,
   controller: BrowserTabController,
   options: {
     readonly renderSurface?: (props: {
       readonly context: Context
-      readonly page: BrowserPage
+      readonly page: BrowserSessionPage
       readonly tab: BrowserTabState
       readonly restoreFocus: () => Renderable | undefined
     }) => JSX.Element
@@ -56,7 +47,7 @@ export function createBrowserTabSlot(
   return () => (
     <BrowserWorkspace
       context={context}
-      page={page}
+      session={session}
       tab={tab}
       controller={controller}
       renderSurface={options.renderSurface}
@@ -66,22 +57,70 @@ export function createBrowserTabSlot(
 
 export function BrowserWorkspace(props: {
   readonly context: Context
-  readonly page: BrowserPage
+  readonly session: BrowserSession
   readonly tab: BrowserTabState
   readonly controller: BrowserTabController
   readonly renderSurface?: (props: {
     readonly context: Context
-    readonly page: BrowserPage
+    readonly page: BrowserSessionPage
     readonly tab: BrowserTabState
     readonly restoreFocus: () => Renderable | undefined
   }) => JSX.Element
 }) {
+  const surfaceTransitions = createBrowserViewTransitions()
   const [snapshot, setSnapshot] = createSignal(props.tab.snapshot())
+  const [sessionSnapshot, setSessionSnapshot] = createSignal(props.session.snapshot())
+  const selectedPage = createMemo(() => {
+    const targetId = sessionSnapshot().selectedTargetId
+    return targetId ? props.session.page(targetId) : undefined
+  })
+  const selectedPageState = createMemo(() => {
+    const targetId = sessionSnapshot().selectedTargetId
+    return sessionSnapshot().tabs.find((item) => item.targetId === targetId)
+  })
   const route = () => props.context.ui.router.current()
-  const tabs = () => props.context.ui.tabs.list()
   const showStrip = () =>
     snapshot().active || (snapshot().open && props.context.ui.tabs.enabled() && route().type !== "plugin")
   let restoreFocus: Renderable | undefined
+  let addressInput: InputRenderable | undefined
+  let browserSurface: BrowserRenderable | undefined
+
+  const currentAddressInput = () =>
+    addressInput && !addressInput.isDestroyed
+      ? addressInput
+      : (props.context.renderer.root.findDescendantById("opencode-browser-address") as InputRenderable | undefined)
+  const focusAddress = () => {
+    const input = currentAddressInput()
+    if (!input || input.isDestroyed) return false
+    input.value = selectedPageState()?.url ?? props.controller.status().currentUrl
+    input.focus()
+    input.selectAll()
+    return true
+  }
+  const focusBrowserSurface = () => {
+    if (!browserSurface || browserSurface.isDestroyed) return
+    browserSurface.focus()
+  }
+  const cancelAddress = () => {
+    const input = currentAddressInput()
+    if (!input?.focused) return false
+    input.value = selectedPageState()?.url ?? props.controller.status().currentUrl
+    input.blur()
+    focusBrowserSurface()
+    return true
+  }
+  const registerAddressInput = (input: InputRenderable) => {
+    addressInput = input
+    return () => {
+      if (addressInput === input) addressInput = undefined
+    }
+  }
+  const registerBrowserSurface = (surface: BrowserRenderable) => {
+    browserSurface = surface
+    return () => {
+      if (browserSurface === surface) browserSurface = undefined
+    }
+  }
 
   const onFocusedRenderable = (current: Renderable | null) => {
     if (snapshot().active || !current || current.isDestroyed) return
@@ -92,7 +131,9 @@ export function BrowserWorkspace(props: {
 
   onMount(() => {
     setSnapshot(props.tab.snapshot())
+    setSessionSnapshot(props.session.snapshot())
     onCleanup(props.tab.subscribe(setSnapshot))
+    onCleanup(props.session.subscribe(setSessionSnapshot))
   })
 
   let popMode: (() => void) | undefined
@@ -132,6 +173,13 @@ export function BrowserWorkspace(props: {
       title,
       message: error instanceof Error ? error.message : String(error),
     })
+  const runBrowserAction = <Value,>(title: string, action: () => Value | Promise<Value>) => {
+    try {
+      return Promise.resolve(action()).catch((error: unknown) => showError(title, error))
+    } catch (error) {
+      showError(title, error)
+    }
+  }
 
   const show = () => {
     props.controller.show()
@@ -211,13 +259,112 @@ export function BrowserWorkspace(props: {
     priority: 100,
     commands: [
       {
+        id: "browser.location.shortcut",
         title: "Open browser location",
         description: "Navigate the shared Chromium page",
         group: "Browser",
-        bind: "ctrl+l",
-        run: promptLocation,
+        bind: "ctrl+l,super+l",
+        run() {
+          if (!focusAddress()) return promptLocation()
+        },
       },
       {
+        id: "browser.tab.new",
+        title: "New browser tab",
+        description: "Create and select a Chromium tab",
+        group: "Browser",
+        bind: "ctrl+t,super+t",
+        run() {
+          return runBrowserAction("New tab failed", () => props.controller.newTab())
+        },
+      },
+      {
+        id: "browser.tab.close",
+        title: "Close browser page",
+        description: "Close the selected Chromium tab",
+        group: "Browser",
+        bind: "ctrl+w",
+        enabled: () => !currentAddressInput()?.focused,
+        run() {
+          return runBrowserAction("Close tab failed", () => props.controller.closeTab())
+        },
+      },
+      {
+        id: "browser.tab.close.mac",
+        title: "Close browser page",
+        description: "Close the selected Chromium tab",
+        group: "Browser",
+        bind: "super+w",
+        run() {
+          return runBrowserAction("Close tab failed", () => props.controller.closeTab())
+        },
+      },
+      {
+        id: "browser.tab.next",
+        title: "Next browser page",
+        description: "Select the next Chromium tab",
+        group: "Browser",
+        bind: "ctrl+tab",
+        run() {
+          return runBrowserAction("Tab switch failed", () => props.controller.cycleTab(1))
+        },
+      },
+      {
+        id: "browser.tab.previous",
+        title: "Previous browser page",
+        description: "Select the previous Chromium tab",
+        group: "Browser",
+        bind: "ctrl+shift+tab",
+        run() {
+          return runBrowserAction("Tab switch failed", () => props.controller.cycleTab(-1))
+        },
+      },
+      {
+        id: "browser.reload",
+        title: "Reload browser page",
+        description: "Reload the selected Chromium tab, or stop its current navigation",
+        group: "Browser",
+        bind: "ctrl+r,super+r",
+        run() {
+          const stopping = selectedPageState()?.loading ?? false
+          return runBrowserAction(stopping ? "Stop failed" : "Reload failed", () =>
+            stopping ? props.controller.stop() : props.controller.reload(),
+          )
+        },
+      },
+      {
+        id: "browser.back",
+        title: "Back in browser history",
+        description: "Navigate the selected Chromium tab backward",
+        group: "Browser",
+        bind: "super+[,alt+left",
+        run() {
+          return runBrowserAction("Back failed", () => props.controller.back())
+        },
+      },
+      {
+        id: "browser.forward",
+        title: "Forward in browser history",
+        description: "Navigate the selected Chromium tab forward",
+        group: "Browser",
+        bind: "super+],alt+right",
+        run() {
+          return runBrowserAction("Forward failed", () => props.controller.forward())
+        },
+      },
+      {
+        id: "browser.location.cancel",
+        title: "Cancel browser location edit",
+        description: "Restore the selected page URL and focus the page",
+        group: "Browser",
+        bind: "escape",
+        enabled: () => currentAddressInput()?.focused ?? false,
+        run() {
+          cancelAddress()
+        },
+      },
+      {
+        id: "browser.return",
         title: "Return to OpenCode",
         description: "Select the previous OpenCode view",
         group: "Browser",
@@ -243,26 +390,320 @@ export function BrowserWorkspace(props: {
           right={0}
           zIndex={998}
           backgroundColor={props.context.theme.background.default}
+          flexDirection="column"
         >
-          {props.renderSurface ? (
-            props.renderSurface({
-              context: props.context,
-              page: props.page,
-              tab: props.tab,
-              restoreFocus: () => restoreFocus,
-            })
-          ) : (
-            <BrowserSurface
-              context={props.context}
-              page={props.page}
-              tab={props.tab}
-              restoreFocus={() => restoreFocus}
-            />
-          )}
+          <BrowserPageTabStrip context={props.context} controller={props.controller} snapshot={sessionSnapshot} />
+          <Show when={selectedPage()} keyed>
+            {(page) => (
+              <>
+                <BrowserToolbar
+                  context={props.context}
+                  state={() => selectedPageState() ?? page}
+                  controller={props.controller}
+                  focusBrowserSurface={focusBrowserSurface}
+                  registerAddressInput={registerAddressInput}
+                />
+                {props.renderSurface ? (
+                  props.renderSurface({
+                    context: props.context,
+                    page,
+                    tab: props.tab,
+                    restoreFocus: () => restoreFocus,
+                  })
+                ) : (
+                  <BrowserSurface
+                    context={props.context}
+                    page={page}
+                    tab={props.tab}
+                    transitions={surfaceTransitions}
+                    restoreFocus={() => restoreFocus}
+                    registerSurface={registerBrowserSurface}
+                    shouldAutoFocus={() => !(currentAddressInput()?.focused ?? false)}
+                  />
+                )}
+              </>
+            )}
+          </Show>
         </box>
       </Show>
     </>
   )
+}
+
+function BrowserToolbar(props: {
+  readonly context: Context
+  readonly state: () => Pick<BrowserSessionPage, "url" | "loading">
+  readonly controller: BrowserTabController
+  readonly focusBrowserSurface: () => void
+  readonly registerAddressInput: (input: InputRenderable) => () => void
+}) {
+  const [address, setAddress] = createSignal(props.state().url)
+  const [editing, setEditing] = createSignal(false)
+  let input: InputRenderable | undefined
+  let releaseInput: (() => void) | undefined
+  let submissionGeneration = 0
+
+  const showError = (title: string, error: unknown) =>
+    props.context.ui.toast.show({
+      variant: "error",
+      title,
+      message: error instanceof Error ? error.message : String(error),
+    })
+  const run = (title: string, operation: () => unknown | Promise<unknown>) => {
+    try {
+      return Promise.resolve(operation()).catch((error: unknown) => showError(title, error))
+    } catch (error) {
+      showError(title, error)
+    }
+  }
+  const submit = async (value: string) => {
+    const generation = ++submissionGeneration
+    try {
+      const status = await props.controller.open(value)
+      if (generation !== submissionGeneration || input?.isDestroyed) return
+      setAddress(status.currentUrl)
+      input?.blur()
+      props.focusBrowserSurface()
+    } catch (error) {
+      if (generation !== submissionGeneration || input?.isDestroyed) return
+      showError("Navigation failed", error)
+      input?.focus()
+      input?.selectAll()
+    }
+  }
+
+  createEffect(() => {
+    const current = props.state().url
+    if (!editing() && current !== address()) setAddress(current)
+  })
+  const onFocusedRenderable = (current: Renderable | null) => setEditing(current === input)
+  props.context.renderer.on(CliRenderEvents.FOCUSED_RENDERABLE, onFocusedRenderable)
+  onCleanup(() => {
+    submissionGeneration += 1
+    releaseInput?.()
+    props.context.renderer.off(CliRenderEvents.FOCUSED_RENDERABLE, onFocusedRenderable)
+  })
+
+  return (
+    <box
+      height={1}
+      flexGrow={0}
+      flexShrink={0}
+      flexDirection="row"
+      backgroundColor={props.context.theme.background.default}
+      onMouseDown={(event) => event.stopPropagation()}
+      onMouseUp={(event) => event.stopPropagation()}
+    >
+      <BrowserToolbarButton
+        id="opencode-browser-back"
+        label="←"
+        context={props.context}
+        action={() => run("Back failed", () => props.controller.back())}
+      />
+      <BrowserToolbarButton
+        id="opencode-browser-forward"
+        label="→"
+        context={props.context}
+        action={() => run("Forward failed", () => props.controller.forward())}
+      />
+      <BrowserToolbarButton
+        id="opencode-browser-reload"
+        label={props.state().loading ? "■" : "↻"}
+        context={props.context}
+        action={() =>
+          run(props.state().loading ? "Stop failed" : "Reload failed", () =>
+            props.state().loading ? props.controller.stop() : props.controller.reload(),
+          )
+        }
+      />
+      <box
+        height={1}
+        minWidth={8}
+        flexGrow={1}
+        flexShrink={1}
+        backgroundColor={props.context.theme.background.surface.offset}
+      >
+        <input
+          id="opencode-browser-address"
+          ref={(value: InputRenderable) => {
+            releaseInput?.()
+            input = value
+            releaseInput = props.registerAddressInput(value)
+          }}
+          width="100%"
+          value={address()}
+          maxLength={4096}
+          placeholder="Enter address"
+          backgroundColor={props.context.theme.background.surface.offset}
+          focusedBackgroundColor={props.context.theme.background.surface.offset}
+          textColor={props.context.theme.text.default}
+          focusedTextColor={props.context.theme.text.default}
+          placeholderColor={props.context.theme.text.subdued}
+          onInput={(value) => {
+            submissionGeneration += 1
+            setAddress(value)
+          }}
+          onSubmit={(value) => {
+            if (typeof value === "string") void submit(value)
+          }}
+        />
+      </box>
+      <text
+        width={11}
+        fg={props.state().loading ? props.context.theme.text.action.primary.default : props.context.theme.text.subdued}
+        selectable={false}
+      >
+        {props.state().loading ? " ● loading  " : "           "}
+      </text>
+    </box>
+  )
+}
+
+function BrowserToolbarButton(props: {
+  readonly id: string
+  readonly label: string
+  readonly context: Context
+  readonly action: () => unknown
+}) {
+  const [hovered, setHovered] = createSignal(false)
+  return (
+    <box
+      id={props.id}
+      width={3}
+      backgroundColor={
+        hovered() ? props.context.theme.background.surface.offset : props.context.theme.background.default
+      }
+      onMouseOver={() => setHovered(true)}
+      onMouseOut={() => setHovered(false)}
+      onMouseDown={(event) => event.stopPropagation()}
+      onMouseUp={(event) => {
+        event.stopPropagation()
+        props.action()
+      }}
+    >
+      <text
+        width={3}
+        fg={hovered() ? props.context.theme.text.default : props.context.theme.text.subdued}
+        selectable={false}
+      >
+        {` ${props.label} `}
+      </text>
+    </box>
+  )
+}
+
+function BrowserPageTabStrip(props: {
+  readonly context: Context
+  readonly controller: BrowserTabController
+  readonly snapshot: () => ReturnType<BrowserSession["snapshot"]>
+}) {
+  const dimensions = useTerminalDimensions()
+  const [hovered, setHovered] = createSignal<string>()
+  const width = () =>
+    Math.max(8, Math.min(28, Math.floor((dimensions().width - 4) / Math.max(1, props.snapshot().tabs.length))))
+  const showError = (error: unknown) =>
+    props.context.ui.toast.show({
+      variant: "error",
+      title: "Browser tab",
+      message: error instanceof Error ? error.message : String(error),
+    })
+
+  return (
+    <box
+      height={1}
+      flexGrow={0}
+      flexShrink={0}
+      flexDirection="row"
+      backgroundColor={props.context.theme.background.default}
+      onMouseDown={(event) => event.stopPropagation()}
+      onMouseUp={(event) => event.stopPropagation()}
+    >
+      <For each={props.snapshot().tabs}>
+        {(item) => {
+          const selected = () => item.targetId === props.snapshot().selectedTargetId
+          return (
+            <box
+              width={width()}
+              minWidth={8}
+              height={1}
+              flexShrink={1}
+              flexDirection="row"
+              backgroundColor={
+                selected() || hovered() === item.targetId
+                  ? props.context.theme.background.surface.offset
+                  : props.context.theme.background.default
+              }
+              onMouseOver={() => setHovered(item.targetId)}
+              onMouseOut={() => setHovered(undefined)}
+              onMouseDown={(event) => event.stopPropagation()}
+              onMouseUp={(event) => {
+                event.stopPropagation()
+                try {
+                  props.controller.selectTab(item.targetId)
+                } catch (error) {
+                  showError(error)
+                }
+              }}
+            >
+              <text
+                width={2}
+                fg={item.loading ? props.context.theme.text.action.primary.default : props.context.theme.text.subdued}
+                selectable={false}
+              >
+                {item.loading ? "● " : "  "}
+              </text>
+              <text
+                minWidth={1}
+                flexGrow={1}
+                fg={selected() ? props.context.theme.text.default : props.context.theme.text.subdued}
+                attributes={selected() ? TextAttributes.BOLD : undefined}
+                selectable={false}
+                wrapMode="none"
+                truncate
+              >
+                {browserPageLabel(item.title, item.url)}
+              </text>
+              <text
+                width={2}
+                fg={props.context.theme.text.subdued}
+                selectable={false}
+                onMouseDown={(event) => event.stopPropagation()}
+                onMouseUp={(event) => {
+                  event.stopPropagation()
+                  void props.controller.closeTab(item.targetId).catch(showError)
+                }}
+              >
+                ×
+              </text>
+            </box>
+          )
+        }}
+      </For>
+      <text
+        width={4}
+        fg={props.context.theme.text.subdued}
+        selectable={false}
+        onMouseDown={(event) => event.stopPropagation()}
+        onMouseUp={(event) => {
+          event.stopPropagation()
+          void props.controller.newTab().catch(showError)
+        }}
+      >
+        ＋
+      </text>
+    </box>
+  )
+}
+
+function browserPageLabel(title: string, url: string): string {
+  const cleanTitle = title.replace(/[\u0000-\u001f\u007f]/gu, " ").trim()
+  if (cleanTitle) return cleanTitle
+  try {
+    const parsed = new URL(url)
+    return parsed.hostname || "New tab"
+  } catch {
+    return "New tab"
+  }
 }
 
 function BrowserTabStrip(props: {
@@ -425,34 +866,29 @@ function BrowserTabStrip(props: {
   )
 }
 
-function BrowserSurface(props: {
+export function BrowserSurface(props: {
   readonly context: Context
   readonly page: BrowserPage
   readonly tab: BrowserTabState
+  readonly transitions: ReturnType<typeof createBrowserViewTransitions>
   readonly restoreFocus: () => Renderable | undefined
+  readonly registerSurface: (surface: BrowserRenderable) => () => void
+  readonly shouldAutoFocus: () => boolean
+  readonly createRenderable?: (renderer: Context["renderer"], options: BrowserRenderableOptions) => BrowserRenderable
 }) {
-  const transitions = createBrowserViewTransitions()
-  let navigationFooter: ReturnType<typeof createBrowserNavigationFooter> | undefined
-  let latestNavigationState: ChromiumNavigationState | undefined
   let view: BrowserRenderable
-  const options: BrowserRenderableOptions & {
-    showLoadingIndicator: false
-    onNavigationStateChange: (state: ChromiumNavigationState) => void
-  } = {
-    ...createBrowserRouteNavigationOptions((state) => {
-      latestNavigationState = state
-      props.tab.setLoading(state.loading)
-      navigationFooter?.update(state)
-    }),
+  const options: BrowserRenderableOptions = {
+    showLoadingIndicator: false,
     page: props.page,
     width: "100%",
-    height: "100%",
+    height: "auto",
     flexGrow: 1,
+    flexShrink: 1,
     minHeight: 0,
     border: true,
     borderColor: props.context.theme.border.default,
     focusedBorderColor: props.context.theme.text.action.primary.focused,
-    title: " OpenCode Browser ",
+    title: " browser ",
     titleColor: props.context.theme.text.action.primary.default,
     bottomTitle: BROWSER_IDLE_FOOTER,
     bottomTitleAlignment: "right",
@@ -466,16 +902,16 @@ function BrowserSurface(props: {
       props.context.ui.toast.show({ variant: "error", title: "Browser", message: error.message })
     },
   }
-  view = new BrowserRenderable(props.context.renderer, options)
+  view =
+    props.createRenderable?.(props.context.renderer, options) ?? new BrowserRenderable(props.context.renderer, options)
+  const releaseSurface = props.registerSurface(view)
   let disposed = false
 
   onMount(() => {
-    navigationFooter = createBrowserNavigationFooter(view)
-    if (latestNavigationState) navigationFooter.update(latestNavigationState)
-    void transitions
-      .mount(view, () => disposed)
+    void props.transitions
+      .mount(view, () => disposed, props.shouldAutoFocus)
       .catch((error: unknown) => {
-        props.tab.setLoading(false)
+        if (disposed) return
         props.context.ui.toast.show({
           variant: "error",
           title: "Browser failed to start",
@@ -486,11 +922,12 @@ function BrowserSurface(props: {
 
   onCleanup(() => {
     disposed = true
-    navigationFooter?.dispose()
-    void transitions.unmount(view).finally(() => {
+    releaseSurface()
+    const restore = () => {
       const target = props.restoreFocus()
       if (!props.tab.snapshot().active && target && !target.isDestroyed) target.focus()
-    })
+    }
+    void props.transitions.unmount(view).then(restore, restore)
   })
 
   return view as unknown as JSX.Element

@@ -91,10 +91,11 @@ test("starts with the shortcut footer without allocating a timer", () => {
   footer.dispose()
 })
 
-test("serializes old view cleanup before a shared page is mounted again", async () => {
+test("closes a disposed view immediately and gates the next mount on that cleanup", async () => {
   const transitions = createBrowserViewTransitions()
   const events: string[] = []
   let releaseStart = () => {}
+  let releaseClose = () => {}
   const first: BrowserRouteView = {
     async start() {
       events.push("first:start")
@@ -104,6 +105,9 @@ test("serializes old view cleanup before a shared page is mounted again", async 
     },
     async close() {
       events.push("first:close")
+      await new Promise<void>((resolve) => {
+        releaseClose = resolve
+      })
     },
     focus() {
       events.push("first:focus")
@@ -126,11 +130,81 @@ test("serializes old view cleanup before a shared page is mounted again", async 
   await Promise.resolve()
   firstDisposed = true
   const firstUnmount = transitions.unmount(first)
+  await Promise.resolve()
+  expect(events).toEqual(["first:start", "first:close"])
+
   const secondMount = transitions.mount(second, () => false)
-  expect(events).toEqual(["first:start"])
+  await Promise.resolve()
+  expect(events).toEqual(["first:start", "first:close"])
+
+  releaseClose()
+  await Promise.all([firstUnmount, secondMount])
+  expect(events).toEqual(["first:start", "first:close", "second:start", "second:focus"])
 
   releaseStart()
-  await Promise.all([firstMount, firstUnmount, secondMount])
+  await firstMount
 
   expect(events).toEqual(["first:start", "first:close", "second:start", "second:focus"])
+})
+
+test("does not auto-focus after delayed start when the caller's focus target changed", async () => {
+  const transitions = createBrowserViewTransitions()
+  const events: string[] = []
+  let releaseStart = () => {}
+  let shouldAutoFocus = true
+  const view: BrowserRouteView = {
+    async start() {
+      events.push("start")
+      await new Promise<void>((resolve) => {
+        releaseStart = resolve
+      })
+    },
+    async close() {},
+    focus() {
+      events.push("focus")
+    },
+  }
+
+  const mounted = transitions.mount(
+    view,
+    () => false,
+    () => shouldAutoFocus,
+  )
+  await Promise.resolve()
+  shouldAutoFocus = false
+  releaseStart()
+  await mounted
+
+  expect(events).toEqual(["start"])
+})
+
+test("suppresses a start error caused by teardown but preserves live startup failures", async () => {
+  const transitions = createBrowserViewTransitions()
+  let rejectStart = (_error: Error) => {}
+  let disposed = false
+  const teardownView: BrowserRouteView = {
+    start: () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectStart = reject
+      }),
+    async close() {},
+    focus() {},
+  }
+
+  const mount = transitions.mount(teardownView, () => disposed)
+  await Promise.resolve()
+  disposed = true
+  await transitions.unmount(teardownView)
+  rejectStart(new Error("closed while starting"))
+  await expect(mount).resolves.toBeUndefined()
+
+  const startupError = new Error("chromium unavailable")
+  const failedView: BrowserRouteView = {
+    async start() {
+      throw startupError
+    },
+    async close() {},
+    focus() {},
+  }
+  await expect(transitions.mount(failedView, () => false)).rejects.toBe(startupError)
 })

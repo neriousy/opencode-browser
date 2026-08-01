@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { Plugin } from "@opencode-ai/plugin/tui"
-import { CONTROL_MCP_NAME, DEVTOOLS_MCP_NAME } from "../src/constants.js"
+import {
+  CONTROLLER_MCP_MODE_MULTI_TAB,
+  CONTROL_MCP_MODE_ENV,
+  CONTROL_MCP_NAME,
+  DEVTOOLS_MCP_NAME,
+} from "../src/constants.js"
 import {
   addBrowserMcpV2,
   assertBrowserMcpNamesAvailableV2,
@@ -59,6 +64,7 @@ describe("v2 MCP registration", () => {
       command: ["/node", expect.stringContaining("controller-mcp.js")],
       environment: {
         OPENCODE_BROWSER_CONTROL_ENDPOINT: "http://127.0.0.1:1234/control",
+        [CONTROL_MCP_MODE_ENV]: CONTROLLER_MCP_MODE_MULTI_TAB,
         OPENCODE_BROWSER_CONTROL_TOKEN: "secret",
       },
       disabled: false,

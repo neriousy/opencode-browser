@@ -4,26 +4,46 @@ import { createServer, type Socket } from "node:net"
 export const MAX_CONTROL_BODY_BYTES = 8 * 1024
 export const MAX_CONTROL_HEADER_BYTES = 8 * 1024
 export const MAX_CONTROL_URL_LENGTH = 4 * 1024
+export const MAX_CONTROL_TARGET_ID_LENGTH = 512
+export const MAX_CONTROL_REQUEST_ID_LENGTH = 128
 export const MAX_CONTROL_CONCURRENCY = 8
 export const MAX_CONTROL_CONNECTIONS = 16
 export const CONTROL_REQUEST_TIMEOUT_MS = 5_000
+const MAX_DEDUPLICATED_NEW_TAB_REQUESTS = 128
+const DEDUPLICATED_NEW_TAB_TTL_MS = 60_000
+
+export type BrowserControlTab = {
+  targetId: string
+  title: string
+  url: string
+  loading: boolean
+  selected: boolean
+}
 
 export type BrowserControlStatus = {
   visible: boolean
   pageTargetId: string
   currentUrl: string
   expectedUrl: string
+  tabs: readonly BrowserControlTab[]
 }
 
 export type BrowserControlCommand =
   | { command: "show" }
   | { command: "open"; url: string }
+  | { command: "new_tab"; requestId?: string; url?: string }
+  | { command: "select_tab"; targetId: string }
+  | { command: "close_tab"; targetId?: string }
+  | { command: "list_tabs" }
   | { command: "hide" }
   | { command: "status" }
 
 export type BrowserControlHandlers = {
   show: () => BrowserControlStatus | Promise<BrowserControlStatus>
   open: (url: string) => BrowserControlStatus | Promise<BrowserControlStatus>
+  newTab?: (url?: string) => BrowserControlStatus | Promise<BrowserControlStatus>
+  selectTab?: (targetId: string) => BrowserControlStatus | Promise<BrowserControlStatus>
+  closeTab?: (targetId?: string) => BrowserControlStatus | Promise<BrowserControlStatus>
   hide: () => BrowserControlStatus | Promise<BrowserControlStatus>
   status: () => BrowserControlStatus | Promise<BrowserControlStatus>
 }
@@ -62,6 +82,7 @@ export async function startBrowserControlServer(
   const maxConnections = positiveInteger(options.maxConnections, MAX_CONTROL_CONNECTIONS, "maxConnections")
   const requestTimeoutMs = positiveInteger(options.requestTimeoutMs, CONTROL_REQUEST_TIMEOUT_MS, "requestTimeoutMs")
   const sockets = new Set<Socket>()
+  const executor = createBrowserControlExecutor(handlers)
   let active = 0
 
   const server = createServer((socket) => {
@@ -83,7 +104,7 @@ export async function startBrowserControlServer(
       if (active >= maxConcurrency) throw new HttpControlError(503, "Too many concurrent control requests")
       active += 1
       try {
-        const result = await handleRequest(request, token, handlers)
+        const result = await handleRequest(request, token, executor.execute)
         sendJson(socket, 200, { ok: true, result })
       } finally {
         active -= 1
@@ -120,7 +141,10 @@ export async function startBrowserControlServer(
   return {
     endpoint: `http://127.0.0.1:${address.port}/control`,
     token,
-    close: () => (closePromise ??= closeServer(server, sockets)),
+    close: () =>
+      (closePromise ??= closeServer(server, sockets).finally(() => {
+        executor.clear()
+      })),
   }
 }
 
@@ -163,14 +187,18 @@ type ParsedControlRequest = {
   body: Buffer
 }
 
-async function handleRequest(request: ParsedControlRequest, token: string, handlers: BrowserControlHandlers) {
+async function handleRequest(
+  request: ParsedControlRequest,
+  token: string,
+  execute: (command: BrowserControlCommand) => BrowserControlStatus | Promise<BrowserControlStatus>,
+) {
   if (!isLoopbackAddress(request.remoteAddress)) throw new HttpControlError(403, "Loopback clients only")
   if (!authorized(request.authorization, token)) throw new HttpControlError(401, "Unauthorized")
   if (request.method !== "POST") throw new HttpControlError(405, "POST required")
   if (request.url !== "/control") throw new HttpControlError(404, "Not found")
 
   const command = parseBrowserControlCommand(request.body)
-  return executeBrowserControlCommand(handlers, command)
+  return execute(command)
 }
 
 export function parseBrowserControlCommand(body: Uint8Array | string): BrowserControlCommand {
@@ -184,15 +212,94 @@ export function parseBrowserControlCommand(body: Uint8Array | string): BrowserCo
   if (!isRecord(input) || typeof input.command !== "string") {
     throw new HttpControlError(400, "Control command is required")
   }
-  if (input.command === "show" || input.command === "hide" || input.command === "status") {
+  if (
+    input.command === "show" ||
+    input.command === "hide" ||
+    input.command === "status" ||
+    input.command === "list_tabs"
+  ) {
     return { command: input.command }
   }
-  if (input.command !== "open") throw new HttpControlError(400, `Unknown control command: ${input.command}`)
-  if (typeof input.url !== "string" || input.url.length === 0) {
-    throw new HttpControlError(400, "open requires a URL")
+  if (input.command === "select_tab") {
+    return { command: input.command, targetId: targetId(input.targetId) }
   }
-  if (input.url.length > MAX_CONTROL_URL_LENGTH) throw new HttpControlError(400, "Browser URL is too long")
-  return { command: "open", url: input.url }
+  if (input.command === "close_tab") {
+    return input.targetId === undefined
+      ? { command: input.command }
+      : { command: input.command, targetId: targetId(input.targetId) }
+  }
+  if (input.command === "new_tab") {
+    const id = input.requestId === undefined ? undefined : requestId(input.requestId)
+    if (input.url === undefined) {
+      return id === undefined ? { command: input.command } : { command: input.command, requestId: id }
+    }
+    const url = browserUrl(input.url, "new_tab")
+    return id === undefined ? { command: input.command, url } : { command: input.command, requestId: id, url }
+  }
+  if (input.command === "open") return { command: input.command, url: browserUrl(input.url, "open") }
+  throw new HttpControlError(400, `Unknown control command: ${input.command}`)
+}
+
+function createBrowserControlExecutor(handlers: BrowserControlHandlers) {
+  type Entry = {
+    readonly signature: string
+    readonly operation: Promise<BrowserControlStatus>
+    settledAt?: number
+  }
+  const newTabs = new Map<string, Entry>()
+
+  const prune = () => {
+    const expiredBefore = Date.now() - DEDUPLICATED_NEW_TAB_TTL_MS
+    for (const [id, entry] of newTabs) {
+      if (entry.settledAt !== undefined && entry.settledAt <= expiredBefore) newTabs.delete(id)
+    }
+    if (newTabs.size < MAX_DEDUPLICATED_NEW_TAB_REQUESTS) return
+    for (const [id, entry] of newTabs) {
+      if (entry.settledAt === undefined) continue
+      newTabs.delete(id)
+      if (newTabs.size < MAX_DEDUPLICATED_NEW_TAB_REQUESTS) return
+    }
+  }
+
+  const execute = (command: BrowserControlCommand): BrowserControlStatus | Promise<BrowserControlStatus> => {
+    if (command.command !== "new_tab" || command.requestId === undefined) {
+      return executeBrowserControlCommand(handlers, command)
+    }
+
+    const signature = command.url ?? ""
+    const existing = newTabs.get(command.requestId)
+    if (existing) {
+      if (existing.signature !== signature) {
+        throw new HttpControlError(409, "new_tab requestId was already used with different arguments")
+      }
+      return existing.operation
+    }
+
+    prune()
+    if (newTabs.size >= MAX_DEDUPLICATED_NEW_TAB_REQUESTS) {
+      throw new HttpControlError(503, "Too many in-flight new_tab requests")
+    }
+
+    let operation: Promise<BrowserControlStatus>
+    try {
+      operation = Promise.resolve(executeBrowserControlCommand(handlers, command))
+    } catch (error) {
+      operation = Promise.reject(error)
+    }
+    const entry: Entry = { signature, operation }
+    newTabs.set(command.requestId, entry)
+    void operation.then(
+      () => {
+        entry.settledAt = Date.now()
+      },
+      () => {
+        entry.settledAt = Date.now()
+      },
+    )
+    return operation
+  }
+
+  return { execute, clear: () => newTabs.clear() }
 }
 
 export function executeBrowserControlCommand(
@@ -201,8 +308,45 @@ export function executeBrowserControlCommand(
 ): BrowserControlStatus | Promise<BrowserControlStatus> {
   if (command.command === "show") return handlers.show()
   if (command.command === "open") return handlers.open(command.url)
+  if (command.command === "new_tab") {
+    if (!handlers.newTab) throw new Error("new_tab is unavailable")
+    return handlers.newTab(command.url)
+  }
+  if (command.command === "select_tab") {
+    if (!handlers.selectTab) throw new Error("select_tab is unavailable")
+    return handlers.selectTab(command.targetId)
+  }
+  if (command.command === "close_tab") {
+    if (!handlers.closeTab) throw new Error("close_tab is unavailable")
+    return handlers.closeTab(command.targetId)
+  }
+  if (command.command === "list_tabs") return handlers.status()
   if (command.command === "hide") return handlers.hide()
   return handlers.status()
+}
+
+function browserUrl(value: unknown, command: string) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new HttpControlError(400, `${command} requires a URL`)
+  }
+  if (value.length > MAX_CONTROL_URL_LENGTH) throw new HttpControlError(400, "Browser URL is too long")
+  return value
+}
+
+function targetId(value: unknown) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new HttpControlError(400, "targetId must be a non-empty string")
+  }
+  if (value.length > MAX_CONTROL_TARGET_ID_LENGTH) throw new HttpControlError(400, "targetId is too long")
+  return value
+}
+
+function requestId(value: unknown) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new HttpControlError(400, "requestId must be a non-empty string")
+  }
+  if (value.length > MAX_CONTROL_REQUEST_ID_LENGTH) throw new HttpControlError(400, "requestId is too long")
+  return value
 }
 
 function readHttpRequest(socket: Socket, maximumBodyBytes: number): Promise<ParsedControlRequest> {
@@ -334,6 +478,7 @@ const HTTP_STATUS_TEXT: Record<number, string> = {
   403: "Forbidden",
   404: "Not Found",
   405: "Method Not Allowed",
+  409: "Conflict",
   413: "Payload Too Large",
   431: "Request Header Fields Too Large",
   500: "Internal Server Error",
@@ -351,7 +496,20 @@ function isBrowserControlStatus(value: unknown): value is BrowserControlStatus {
     typeof value.visible === "boolean" &&
     typeof value.pageTargetId === "string" &&
     typeof value.currentUrl === "string" &&
-    typeof value.expectedUrl === "string"
+    typeof value.expectedUrl === "string" &&
+    Array.isArray(value.tabs) &&
+    value.tabs.every(isBrowserControlTab)
+  )
+}
+
+function isBrowserControlTab(value: unknown): value is BrowserControlTab {
+  return (
+    isRecord(value) &&
+    typeof value.targetId === "string" &&
+    typeof value.title === "string" &&
+    typeof value.url === "string" &&
+    typeof value.loading === "boolean" &&
+    typeof value.selected === "boolean"
   )
 }
 

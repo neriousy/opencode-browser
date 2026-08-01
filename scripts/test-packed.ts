@@ -194,27 +194,80 @@ async function runHostRuntimeSmoke(application: string) {
         toast() {},
       },
     }
-    const page = {
-      targetId: "page",
-      url: "https://example.com",
-      async startScreencast() {},
-      async stopScreencast() {},
-      async setViewport() {},
-      async goto() {
-        return { frameId: "frame" }
+    const lifecycleListeners = new Set()
+    const pages = []
+    let nextPage = 1
+    const createPage = (url, title, openerTargetId) => {
+      const stateListeners = new Set()
+      const page = {
+        targetId: "page-" + nextPage++,
+        title,
+        url,
+        loading: false,
+        openerTargetId,
+        closed: false,
+        onStateChange(listener) {
+          stateListeners.add(listener)
+          listener({
+            targetId: this.targetId,
+            title: this.title,
+            url: this.url,
+            loading: this.loading,
+            ...(this.openerTargetId === undefined ? {} : { openerTargetId: this.openerTargetId }),
+          })
+          return () => stateListeners.delete(listener)
+        },
+        async startScreencast() {},
+        async stopScreencast() {},
+        async setViewport() {},
+        async goto(url) {
+          this.url = url
+          for (const listener of stateListeners) {
+            listener({
+              targetId: this.targetId,
+              title: this.title,
+              url: this.url,
+              loading: this.loading,
+              ...(this.openerTargetId === undefined ? {} : { openerTargetId: this.openerTargetId }),
+            })
+          }
+          return { frameId: "frame" }
+        },
+        async reload() {},
+        async goBack() {
+          return false
+        },
+        async goForward() {
+          return false
+        },
+        async stop() {},
+        async dispatchKeyEvent() {},
+        async insertText() {},
+        async dispatchMouseEvent() {},
+        async close() {
+          if (this.closed) return
+          this.closed = true
+          const index = pages.indexOf(this)
+          if (index >= 0) pages.splice(index, 1)
+          for (const listener of lifecycleListeners) listener({ type: "closed", page: this })
+        },
+      }
+      return page
+    }
+    const page = createPage("https://example.com", "Example")
+    pages.push(page)
+    const browser = {
+      pages,
+      async newPage(options = {}) {
+        const created = createPage(options.url ?? "about:blank", "New tab")
+        pages.push(created)
+        for (const listener of lifecycleListeners) listener({ type: "created", page: created })
+        return created
       },
-      async reload() {},
-      async goBack() {
-        return false
+      onPageLifecycle(listener) {
+        lifecycleListeners.add(listener)
+        return () => lifecycleListeners.delete(listener)
       },
-      async goForward() {
-        return false
-      },
-      async stop() {},
-      async dispatchKeyEvent() {},
-      async insertText() {},
-      async dispatchMouseEvent() {},
-      async close() {},
     }
     const route = probe.createBrowserRoute(api, page)
     let view
@@ -235,7 +288,15 @@ async function runHostRuntimeSmoke(application: string) {
 
     const slotSetup = await createTestRenderer({ width: 80, height: 24 })
     const tab = probe.createBrowserTabState()
-    const controller = probe.createBrowserTabController(tab, page, page.url)
+    const session = probe.createBrowserSession(browser, page, page.url)
+    const temporaryPage = await session.newTab("https://temporary.example")
+    if (session.snapshot().selectedTargetId !== temporaryPage.targetId) {
+      throw new Error("Packed BrowserSession did not select a newly created page")
+    }
+    if (!(await session.closeTab(temporaryPage.targetId)) || session.snapshot().selectedTargetId !== page.targetId) {
+      throw new Error("Packed BrowserSession did not reconcile a closed page")
+    }
+    const controller = probe.createBrowserTabController(tab, session, page.url)
     const layers = []
     let slotPushes = 0
     let slotPops = 0
@@ -285,7 +346,7 @@ async function runHostRuntimeSmoke(application: string) {
     }
     tab.show()
     tab.hide()
-    const slot = probe.createBrowserTabSlot(context, page, tab, controller, {
+    const slot = probe.createBrowserTabSlot(context, session, tab, controller, {
       renderSurface() {
         surfaceRenders += 1
         return null
@@ -322,6 +383,7 @@ async function runHostRuntimeSmoke(application: string) {
       process.exitCode = 1
       throw new Error("Hidden V2 browser tab did not pop its host keymap mode")
     }
+    session.dispose()
     slotSetup.renderer.destroy()
   `
   run("bun", ["--eval", source], host)

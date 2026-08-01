@@ -128,6 +128,8 @@ export async function initializeBrowserPlugin(
     browser = await dependencies.launchBrowser({
       executablePath: options.chromeExecutablePath,
       args: options.chromeArgs,
+      userDataDirectory: options.userDataDirectory,
+      managedCacheDirectory: options.managedCacheDirectory,
     })
     ensureActive()
     page = await browser.newPage({ url: options.url })

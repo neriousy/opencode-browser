@@ -1,6 +1,13 @@
 import type { Plugin } from "@opencode-ai/plugin/tui"
 import { fileURLToPath } from "node:url"
-import { CONTROL_ENDPOINT_ENV, CONTROL_MCP_NAME, CONTROL_TOKEN_ENV, DEVTOOLS_MCP_NAME } from "./constants.js"
+import {
+  CONTROLLER_MCP_MODE_MULTI_TAB,
+  CONTROL_ENDPOINT_ENV,
+  CONTROL_MCP_MODE_ENV,
+  CONTROL_MCP_NAME,
+  CONTROL_TOKEN_ENV,
+  DEVTOOLS_MCP_NAME,
+} from "./constants.js"
 import type { BrowserControlServer } from "./control.js"
 
 export type V2McpLocation = {
@@ -62,6 +69,7 @@ export function browserMcpRegistrationsV2(
         command: [options.nodeCommand ?? "node", fileURLToPath(new URL("./controller-mcp.js", import.meta.url))],
         environment: {
           [CONTROL_ENDPOINT_ENV]: control.endpoint,
+          [CONTROL_MCP_MODE_ENV]: CONTROLLER_MCP_MODE_MULTI_TAB,
           [CONTROL_TOKEN_ENV]: control.token,
         },
         disabled: false,

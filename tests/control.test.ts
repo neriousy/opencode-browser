@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { createConnection, type Socket } from "node:net"
 import {
+  MAX_CONTROL_TARGET_ID_LENGTH,
   MAX_CONTROL_URL_LENGTH,
+  MAX_CONTROL_REQUEST_ID_LENGTH,
   callBrowserControl,
+  parseBrowserControlCommand,
   startBrowserControlServer,
   type BrowserControlStatus,
 } from "../src/control.js"
@@ -13,6 +16,15 @@ function status(visible = false): BrowserControlStatus {
     pageTargetId: "target-1",
     currentUrl: "data:text/html,OpenCode%20Browser#opencode-browser",
     expectedUrl: "data:text/html,OpenCode%20Browser#opencode-browser",
+    tabs: [
+      {
+        targetId: "target-1",
+        title: "OpenCode Browser",
+        url: "data:text/html,OpenCode%20Browser#opencode-browser",
+        loading: false,
+        selected: true,
+      },
+    ],
   }
 }
 
@@ -49,7 +61,7 @@ describe("browser control server", () => {
     }
   })
 
-  test("dispatches show, open, hide, and status", async () => {
+  test("dispatches visibility, navigation, and tracked-tab lifecycle commands", async () => {
     const calls: string[] = []
     const server = await startBrowserControlServer(
       {
@@ -60,6 +72,18 @@ describe("browser control server", () => {
         open(url) {
           calls.push(`open:${url}`)
           return { ...status(true), expectedUrl: url }
+        },
+        newTab(url) {
+          calls.push(`new_tab:${url ?? "default"}`)
+          return status(true)
+        },
+        selectTab(targetId) {
+          calls.push(`select_tab:${targetId}`)
+          return status(true)
+        },
+        closeTab(targetId) {
+          calls.push(`close_tab:${targetId ?? "selected"}`)
+          return status(true)
         },
         hide() {
           calls.push("hide")
@@ -83,11 +107,31 @@ describe("browser control server", () => {
           })
         ).expectedUrl,
       ).toBe("https://example.test")
+      await callBrowserControl(server.endpoint, server.token, {
+        command: "new_tab",
+        url: "https://second.example.test",
+      })
+      await callBrowserControl(server.endpoint, server.token, { command: "new_tab" })
+      expect((await callBrowserControl(server.endpoint, server.token, { command: "list_tabs" })).tabs).toHaveLength(1)
+      await callBrowserControl(server.endpoint, server.token, { command: "select_tab", targetId: "target-2" })
+      await callBrowserControl(server.endpoint, server.token, { command: "close_tab", targetId: "target-2" })
+      await callBrowserControl(server.endpoint, server.token, { command: "close_tab" })
       expect((await callBrowserControl(server.endpoint, server.token, { command: "hide" })).visible).toBe(false)
       expect((await callBrowserControl(server.endpoint, server.token, { command: "status" })).pageTargetId).toBe(
         "target-1",
       )
-      expect(calls).toEqual(["show", "open:https://example.test", "hide", "status"])
+      expect(calls).toEqual([
+        "show",
+        "open:https://example.test",
+        "new_tab:https://second.example.test",
+        "new_tab:default",
+        "status",
+        "select_tab:target-2",
+        "close_tab:target-2",
+        "close_tab:selected",
+        "hide",
+        "status",
+      ])
     } finally {
       await server.close()
     }
@@ -121,6 +165,103 @@ describe("browser control server", () => {
     } finally {
       await server.close()
     }
+  })
+
+  test("validates lifecycle URLs and target IDs before dispatch", () => {
+    expect(() => parseBrowserControlCommand('{"command":"new_tab","url":""}')).toThrow("new_tab requires a URL")
+    expect(() =>
+      parseBrowserControlCommand(JSON.stringify({ command: "new_tab", url: "x".repeat(MAX_CONTROL_URL_LENGTH + 1) })),
+    ).toThrow("Browser URL is too long")
+    expect(() => parseBrowserControlCommand('{"command":"select_tab"}')).toThrow("targetId must be a non-empty string")
+    expect(() => parseBrowserControlCommand('{"command":"close_tab","targetId":""}')).toThrow(
+      "targetId must be a non-empty string",
+    )
+    expect(() =>
+      parseBrowserControlCommand(
+        JSON.stringify({ command: "select_tab", targetId: "x".repeat(MAX_CONTROL_TARGET_ID_LENGTH + 1) }),
+      ),
+    ).toThrow("targetId is too long")
+    expect(() =>
+      parseBrowserControlCommand(
+        JSON.stringify({ command: "new_tab", requestId: "x".repeat(MAX_CONTROL_REQUEST_ID_LENGTH + 1) }),
+      ),
+    ).toThrow("requestId is too long")
+
+    expect(parseBrowserControlCommand('{"command":"new_tab"}')).toEqual({ command: "new_tab" })
+    expect(parseBrowserControlCommand('{"command":"new_tab","requestId":"new-1"}')).toEqual({
+      command: "new_tab",
+      requestId: "new-1",
+    })
+    expect(parseBrowserControlCommand('{"command":"close_tab"}')).toEqual({ command: "close_tab" })
+  })
+
+  test("deduplicates timed-out new_tab retries by caller requestId", async () => {
+    let calls = 0
+    let resolveTab: ((value: BrowserControlStatus) => void) | undefined
+    let started: (() => void) | undefined
+    const didStart = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const pending = new Promise<BrowserControlStatus>((resolve) => {
+      resolveTab = resolve
+    })
+    const server = await startBrowserControlServer(
+      {
+        show: () => status(true),
+        open: () => status(true),
+        newTab() {
+          calls += 1
+          started?.()
+          return pending
+        },
+        hide: () => status(),
+        status,
+      },
+      { token: "secret-token", requestTimeoutMs: 20 },
+    )
+    const command = { command: "new_tab", requestId: "agent-new-1", url: "https://example.test" } as const
+
+    try {
+      const first = callBrowserControl(server.endpoint, server.token, command)
+      await didStart
+      await expect(first).rejects.toThrow()
+
+      const retry = callBrowserControl(server.endpoint, server.token, command)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(calls).toBe(1)
+      resolveTab?.(status(true))
+      expect((await retry).visible).toBe(true)
+      expect((await callBrowserControl(server.endpoint, server.token, command)).visible).toBe(true)
+      expect(calls).toBe(1)
+
+      await expect(
+        callBrowserControl(server.endpoint, server.token, {
+          ...command,
+          url: "https://different.example.test",
+        }),
+      ).rejects.toThrow("requestId was already used")
+      expect(calls).toBe(1)
+    } finally {
+      resolveTab?.(status(true))
+      await server.close()
+    }
+  })
+
+  test("rejects malformed tracked-tab state returned by the controller", async () => {
+    const malformed = {
+      ...status(),
+      tabs: [{ ...status().tabs[0], selected: "yes" }],
+    }
+    const fetchImplementation = async () => Response.json({ ok: true, result: malformed })
+
+    await expect(
+      callBrowserControl(
+        "http://127.0.0.1:1234/control",
+        "secret-token",
+        { command: "status" },
+        fetchImplementation as unknown as typeof fetch,
+      ),
+    ).rejects.toThrow("invalid response")
   })
 
   test("rejects unknown commands", async () => {

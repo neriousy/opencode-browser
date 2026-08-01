@@ -17,12 +17,16 @@ export function createBrowserController(
   let returnRoute: TuiRouteCurrent | undefined
   let expectedUrl = initialUrl
 
-  const status = (): BrowserControlStatus => ({
-    visible: route.current.name === BROWSER_ROUTE,
-    pageTargetId: page.targetId,
-    currentUrl: page.url || expectedUrl,
-    expectedUrl,
-  })
+  const status = (): BrowserControlStatus => {
+    const currentUrl = page.url || expectedUrl
+    return {
+      visible: route.current.name === BROWSER_ROUTE,
+      pageTargetId: page.targetId,
+      currentUrl,
+      expectedUrl,
+      tabs: [{ targetId: page.targetId, title: "Browser", url: currentUrl, loading: false, selected: true }],
+    }
+  }
 
   const show = () => {
     if (route.current.name !== BROWSER_ROUTE) returnRoute = copyRoute(route.current)

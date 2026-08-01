@@ -5,6 +5,8 @@ export type BrowserPluginOptions = {
   url: string
   chromeExecutablePath?: string
   chromeArgs?: string[]
+  userDataDirectory?: string
+  managedCacheDirectory?: string
   nodeCommand?: string
   npxCommand?: string
 }
@@ -15,6 +17,8 @@ export function parseBrowserPluginOptions(input: Readonly<Record<string, unknown
     url,
     chromeExecutablePath: optionalString(input?.chromeExecutablePath, "chromeExecutablePath"),
     chromeArgs: optionalStringArray(input?.chromeArgs, "chromeArgs"),
+    userDataDirectory: optionalString(input?.userDataDirectory, "userDataDirectory"),
+    managedCacheDirectory: optionalString(input?.managedCacheDirectory, "managedCacheDirectory"),
     nodeCommand: optionalString(input?.nodeCommand, "nodeCommand"),
     npxCommand: optionalString(input?.npxCommand, "npxCommand"),
   }

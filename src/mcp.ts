@@ -1,6 +1,13 @@
 import type { TuiPluginApi } from "@opencode-ai/plugin/v1/tui"
 import { fileURLToPath } from "node:url"
-import { CONTROL_ENDPOINT_ENV, CONTROL_MCP_NAME, CONTROL_TOKEN_ENV, DEVTOOLS_MCP_NAME } from "./constants.js"
+import {
+  CONTROLLER_MCP_MODE_SINGLE_PAGE,
+  CONTROL_ENDPOINT_ENV,
+  CONTROL_MCP_MODE_ENV,
+  CONTROL_MCP_NAME,
+  CONTROL_TOKEN_ENV,
+  DEVTOOLS_MCP_NAME,
+} from "./constants.js"
 import type { BrowserControlServer } from "./control.js"
 
 const ownedMcpNames = new WeakMap<object, Set<string>>()
@@ -32,6 +39,7 @@ export function browserMcpRegistrations(
         command: [options.nodeCommand ?? "node", fileURLToPath(new URL("./controller-mcp.js", import.meta.url))],
         environment: {
           [CONTROL_ENDPOINT_ENV]: control.endpoint,
+          [CONTROL_MCP_MODE_ENV]: CONTROLLER_MCP_MODE_SINGLE_PAGE,
           [CONTROL_TOKEN_ENV]: control.token,
         },
         enabled: true,

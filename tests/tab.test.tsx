@@ -2,32 +2,53 @@
 
 import { expect, test } from "bun:test"
 import type { Context } from "@opencode-ai/plugin/tui/context"
-import { RGBA } from "@opentui/core"
+import { BoxRenderable, InputRenderable, RGBA } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
-import type { BrowserPage } from "opentui-browser"
-import { createSignal } from "solid-js"
+import type { BrowserRenderable } from "opentui-browser"
+import { Show, createSignal } from "solid-js"
+import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
-import { createBrowserTabSlot } from "../src/tab.js"
+import { createBrowserViewTransitions } from "../src/route.js"
+import { BrowserSurface, createBrowserTabSlot } from "../src/tab.js"
 
-function fakePage(): BrowserPage & { readonly targetId: string; readonly url: string } {
+function fakePage(events: string[] = []): BrowserSessionPage {
   return {
     targetId: "target-1",
+    title: "Example",
     url: "https://example.com",
+    loading: false,
+    closed: false,
+    onStateChange(listener) {
+      listener({
+        targetId: "target-1",
+        title: "Example",
+        url: "https://example.com",
+        loading: false,
+      })
+      return () => {}
+    },
     async startScreencast() {},
     async stopScreencast() {},
     async setViewport() {},
-    async goto() {
+    async goto(url) {
+      events.push(`goto:${url}`)
       return {}
     },
-    async reload() {},
+    async reload() {
+      events.push("reload")
+    },
     async goBack() {
+      events.push("back")
       return false
     },
     async goForward() {
+      events.push("forward")
       return false
     },
-    async stop() {},
+    async stop() {
+      events.push("stop")
+    },
     async dispatchKeyEvent() {},
     async insertText() {},
     async dispatchMouseEvent() {},
@@ -35,12 +56,57 @@ function fakePage(): BrowserPage & { readonly targetId: string; readonly url: st
   }
 }
 
+function fakeSession(
+  page: BrowserSessionPage,
+  events: string[] = [],
+): BrowserSession & { updatePage(update: Partial<Pick<BrowserSessionPage, "url" | "loading">>): void } {
+  const listeners = new Set<(snapshot: ReturnType<BrowserSession["snapshot"]>) => void>()
+  const snapshot = () => ({
+    tabs: [{ targetId: page.targetId, title: page.title, url: page.url, loading: page.loading }],
+    selectedTargetId: page.targetId,
+  })
+  return {
+    snapshot,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    selectedPage: () => page,
+    page: (targetId) => (targetId === page.targetId ? page : undefined),
+    select: (targetId) => {
+      events.push(`select:${targetId}`)
+      return targetId === page.targetId
+    },
+    cycle: (direction) => {
+      events.push(`cycle:${direction}`)
+      return page
+    },
+    newTab: async (url) => {
+      events.push(`new-tab:${url ?? "default"}`)
+      return page
+    },
+    closeTab: async (targetId) => {
+      events.push(`close-tab:${targetId ?? "selected"}`)
+      return true
+    },
+    async settle() {},
+    dispose() {},
+    updatePage(update) {
+      Object.assign(page, update)
+      const next = snapshot()
+      for (const listener of listeners) listener(next)
+    },
+  }
+}
+
 test("v2 app slot renders a persistent Browser tab over the session strip without changing routes", async () => {
   const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
   setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
   const tab = createBrowserTabState()
-  const page = fakePage()
-  const controller = createBrowserTabController(tab, page, page.url)
+  const browserEvents: string[] = []
+  const page = fakePage(browserEvents)
+  const session = fakeSession(page, browserEvents)
+  const controller = createBrowserTabController(tab, session, page.url)
   const layers: Array<() => unknown> = []
   let pushes = 0
   let pops = 0
@@ -115,7 +181,7 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
   } as unknown as Context
 
   try {
-    const slot = createBrowserTabSlot(context, page, tab, controller, {
+    const slot = createBrowserTabSlot(context, session, tab, controller, {
       renderSurface: () =>
         (() => {
           surfaceRenders += 1
@@ -138,6 +204,71 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     expect(active).toContain("Agent session")
     expect(active).toContain("Browser")
     expect(active).toContain("OpenCode Browser")
+    const address = setup.renderer.root.findDescendantById("opencode-browser-address")
+    expect(address).toBeInstanceOf(InputRenderable)
+    expect((address as InputRenderable).value).toBe("https://example.com")
+    ;(address as InputRenderable).focus()
+    ;(address as InputRenderable).selectAll()
+    ;(address as InputRenderable).insertText("example.org")
+    expect((address as InputRenderable).submit()).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(browserEvents).toContain("goto:https://example.org/")
+    expect(address?.isDestroyed).toBe(false)
+    expect(setup.renderer.root.findDescendantById("opencode-browser-address")).toBe(address)
+    const addressWidth = address?.width
+    session.updatePage({ loading: true })
+    await setup.flush()
+    expect(address?.width).toBe(addressWidth)
+    expect(setup.captureCharFrame()).toContain("loading")
+    session.updatePage({ loading: false })
+    await setup.flush()
+    expect(address?.width).toBe(addressWidth)
+
+    const browserLayerFactory = layers[1]
+    if (!browserLayerFactory) throw new Error("Missing active browser keymap layer")
+    const browserLayer = browserLayerFactory() as {
+      readonly commands: ReadonlyArray<{
+        readonly id?: string
+        readonly bind?: string
+        readonly enabled?: () => boolean
+        readonly run: () => unknown
+      }>
+    }
+    const runBinding = async (binding: string) => {
+      const command = browserLayer.commands.find((item) => item.bind?.split(",").includes(binding))
+      expect(command).toBeDefined()
+      if (!command) throw new Error(`Missing browser binding: ${binding}`)
+      if (command.enabled && !command.enabled()) throw new Error(`Disabled browser binding: ${binding}`)
+      await command.run()
+    }
+    session.updatePage({ url: "https://external.example/one" })
+    await setup.flush()
+    expect((address as InputRenderable).value).toBe("https://external.example/one")
+    await runBinding("ctrl+l")
+    if (!(address as InputRenderable).focused) throw new Error("Ctrl-L did not focus the browser address")
+    const ctrlW = browserLayer.commands.find((item) => item.bind === "ctrl+w")
+    expect(ctrlW?.enabled?.()).toBe(false)
+    ;(address as InputRenderable).selectAll()
+    ;(address as InputRenderable).insertText("unfinished.example")
+    session.updatePage({ url: "https://external.example/two" })
+    await setup.flush()
+    expect((address as InputRenderable).value).toBe("unfinished.example")
+    await runBinding("escape")
+    expect((address as InputRenderable).value).toBe("https://external.example/two")
+    expect((address as InputRenderable).focused).toBe(false)
+    expect(browserLayer.commands.some((item) => item.bind?.includes("super+l"))).toBe(true)
+    expect(browserLayer.commands.some((item) => item.bind?.includes("super+t"))).toBe(true)
+    expect(browserLayer.commands.some((item) => item.bind === "super+w")).toBe(true)
+    await runBinding("ctrl+t")
+    await runBinding("ctrl+w")
+    await runBinding("ctrl+tab")
+    await runBinding("ctrl+shift+tab")
+    await runBinding("ctrl+r")
+    expect(browserEvents).toContain("new-tab:https://example.com")
+    expect(browserEvents).toContain("close-tab:selected")
+    expect(browserEvents).toContain("cycle:1")
+    expect(browserEvents).toContain("cycle:-1")
+    expect(browserEvents).toContain("reload")
     expect(surfaceRenders).toBe(1)
     expect(pushes).toBe(1)
     expect(routeReads).toBeGreaterThan(0)
@@ -172,6 +303,100 @@ test("v2 app slot renders a persistent Browser tab over the session strip withou
     await setup.flush()
     expect(setup.captureCharFrame()).not.toContain("Browser")
   } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("the delayed browser surface preserves address focus without writing tab loading state", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
+  const page = fakePage()
+  let markStartEntered = () => {}
+  const startEntered = new Promise<void>((resolve) => {
+    markStartEntered = resolve
+  })
+  let releaseStart = () => {}
+  const state = createBrowserTabState()
+  state.show()
+  const loadingWrites: boolean[] = []
+  const tab = {
+    ...state,
+    setLoading(loading: boolean) {
+      loadingWrites.push(loading)
+      return state.setLoading(loading)
+    },
+  }
+  const color = RGBA.fromValues(220, 220, 220, 255)
+  const context = {
+    renderer: setup.renderer,
+    theme: {
+      border: { default: color },
+      text: {
+        default: color,
+        subdued: RGBA.fromValues(130, 130, 130, 255),
+        action: { primary: { default: color, focused: color } },
+      },
+      background: {
+        default: RGBA.fromValues(20, 20, 20, 255),
+        surface: { offset: RGBA.fromValues(45, 45, 45, 255) },
+      },
+    },
+    ui: { toast: { show() {} } },
+  } as unknown as Context
+  let addressInput: InputRenderable | undefined
+  const [visible, setVisible] = createSignal(true)
+
+  try {
+    await render(
+      () => (
+        <Show when={visible()}>
+          <box width="100%" height="100%" flexDirection="column">
+            <input id="delayed-address" ref={(value: InputRenderable) => (addressInput = value)} value="example.com" />
+            <BrowserSurface
+              context={context}
+              page={page}
+              tab={tab}
+              transitions={createBrowserViewTransitions()}
+              restoreFocus={() => undefined}
+              registerSurface={() => () => {}}
+              shouldAutoFocus={() => !(addressInput?.focused ?? false)}
+              createRenderable={(renderer, options) => {
+                const surface = new BoxRenderable(
+                  renderer,
+                  options as unknown as ConstructorParameters<typeof BoxRenderable>[1],
+                )
+                return Object.assign(surface, {
+                  async start() {
+                    options.onNavigationStateChange?.({ url: page.url, loading: true })
+                    markStartEntered()
+                    await new Promise<void>((resolve) => {
+                      releaseStart = resolve
+                    })
+                  },
+                  async close() {},
+                  handleKeyPress() {},
+                  handlePaste() {},
+                }) as unknown as BrowserRenderable
+              }}
+            />
+          </box>
+        </Show>
+      ),
+      setup.renderer,
+    )
+    await setup.flush()
+    await startEntered
+    addressInput?.focus()
+    releaseStart()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await setup.flush()
+
+    expect(addressInput?.focused).toBe(true)
+    expect(loadingWrites).toEqual([])
+  } finally {
+    setVisible(false)
+    await setup.flush()
+    await new Promise((resolve) => setTimeout(resolve, 0))
     setup.renderer.destroy()
   }
 })

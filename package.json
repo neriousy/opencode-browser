@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@neriousy/opencode-browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A Chromium browser tab for the OpenCode v2 TUI",
   "keywords": [
     "opencode",
@@ -55,20 +55,20 @@
     "@modelcontextprotocol/sdk": "1.30.0"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "0.0.0-next-16615",
-    "@opencode-ai/theme": "0.0.0-next-16615",
+    "@opencode-ai/plugin": "0.0.0-next-16650",
+    "@opencode-ai/theme": "0.0.0-next-16650",
     "@opentui/core": "0.4.5",
     "@opentui/keymap": "0.4.5",
     "@opentui/solid": "0.4.5",
     "@types/bun": "latest",
     "@types/node": "^24.0.0",
-    "opentui-browser": "0.1.0",
+    "opentui-browser": "0.2.0",
     "oxfmt": "0.41.0",
     "solid-js": "1.9.12",
     "typescript": "^5"
   },
   "peerDependencies": {
-    "@opencode-ai/plugin": "0.0.0-next-16615",
+    "@opencode-ai/plugin": ">=0.0.0-next-16650 <0.1.0",
     "@opentui/core": "^0.4.5",
     "@opentui/keymap": "^0.4.5",
     "@opentui/solid": "^0.4.5",
