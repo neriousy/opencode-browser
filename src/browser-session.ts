@@ -32,6 +32,7 @@ export type BrowserSession = {
   select(targetId: string): boolean
   cycle(direction: 1 | -1): BrowserSessionPage | undefined
   newTab(url?: string): Promise<BrowserSessionPage>
+  replaceTab(targetId: string, url?: string): Promise<BrowserSessionPage>
   closeTab(targetId?: string): Promise<boolean>
   settle(): Promise<void>
   dispose(): void
@@ -47,10 +48,14 @@ export function createBrowserSession(
   const pageUnsubscribers = new Map<string, () => void>()
   const listeners = new Set<(snapshot: BrowserSessionSnapshot) => void>()
   const operations = new Set<Promise<unknown>>()
+  const queuedCreatedPages = new Map<string, BrowserSessionPage>()
   let order: string[] = []
   let selectedTargetId: string | undefined
   let disposed = false
-  let ensuringPage: Promise<BrowserSessionPage> | undefined
+  let ensuringPage: Promise<BrowserSessionPage | undefined> | undefined
+  let ensureGeneration = 0
+  let explicitPageCreations = 0
+  let localPageCreations = 0
 
   const snapshot = (): BrowserSessionSnapshot => ({
     tabs: order.flatMap((targetId) => {
@@ -98,22 +103,55 @@ export function createBrowserSession(
     notify()
   }
 
-  const ensurePage = (): Promise<BrowserSessionPage> => {
+  const flushQueuedCreatedPages = () => {
+    if (localPageCreations > 0) return
+    for (const page of queuedCreatedPages.values()) addPage(page, false)
+    queuedCreatedPages.clear()
+  }
+
+  const createLocalPage = async (options: ChromiumPageOptions): Promise<BrowserSessionPage> => {
+    localPageCreations += 1
+    try {
+      const page = await browser.newPage(options)
+      queuedCreatedPages.delete(page.targetId)
+      return page
+    } finally {
+      localPageCreations -= 1
+      flushQueuedCreatedPages()
+    }
+  }
+
+  const closePageBestEffort = (page: BrowserSessionPage) => {
+    const closing = track(Promise.resolve().then(() => page.close()))
+    void closing.catch(() => {})
+  }
+
+  const ensurePage = (): Promise<BrowserSessionPage | undefined> => {
     if (ensuringPage) return ensuringPage
-    const operation = browser
-      .newPage({ url: newTabUrl })
+    const generation = ensureGeneration
+    let tombstoned = false
+    const operation = createLocalPage({ url: newTabUrl })
       .then((page) => {
+        if (disposed || generation !== ensureGeneration || explicitPageCreations > 0 || order.length > 0) {
+          tombstoned = true
+          removePage(page, false)
+          closePageBestEffort(page)
+          return
+        }
         addPage(page, true)
         return page
       })
       .finally(() => {
         if (ensuringPage === operation) ensuringPage = undefined
+        if (tombstoned && !disposed && explicitPageCreations === 0 && order.length === 0) {
+          void ensurePage().catch(() => {})
+        }
       })
     ensuringPage = track(operation)
     return ensuringPage
   }
 
-  const removePage = (page: BrowserSessionPage) => {
+  const removePage = (page: BrowserSessionPage, ensureReplacement = true) => {
     const index = order.indexOf(page.targetId)
     if (index < 0) return
     pageUnsubscribers.get(page.targetId)?.()
@@ -125,7 +163,7 @@ export function createBrowserSession(
       selectedTargetId = order[Math.min(index, order.length - 1)]
     }
     notify()
-    if (!disposed && order.length === 0) void ensurePage().catch(() => {})
+    if (ensureReplacement && !disposed && order.length === 0) void ensurePage().catch(() => {})
   }
 
   for (const page of browser.pages) addPage(page, page.targetId === initialPage.targetId)
@@ -135,9 +173,14 @@ export function createBrowserSession(
   const unsubscribeLifecycle = browser.onPageLifecycle((event) => {
     if (disposed) return
     if (event.type === "created") {
+      if (localPageCreations > 0 && event.page.openerTargetId === undefined) {
+        queuedCreatedPages.set(event.page.targetId, event.page)
+        return
+      }
       addPage(event.page, event.page.openerTargetId !== undefined)
       return
     }
+    if (queuedCreatedPages.delete(event.page.targetId)) return
     removePage(event.page)
   })
 
@@ -171,16 +214,47 @@ export function createBrowserSession(
     },
     async newTab(url = newTabUrl) {
       if (disposed) throw new Error("Browser session is disposed")
-      const replacement = ensuringPage
-      if (replacement) {
-        const page = await replacement
-        if (page.url !== url) await track(Promise.resolve(page.goto(url)))
+      ensureGeneration += 1
+      explicitPageCreations += 1
+      try {
+        const page = await track(createLocalPage({ url }))
+        if (disposed) {
+          closePageBestEffort(page)
+          throw new Error("Browser session is disposed")
+        }
         addPage(page, true)
         return page
+      } finally {
+        explicitPageCreations -= 1
+        if (!disposed && explicitPageCreations === 0 && order.length === 0 && !ensuringPage) {
+          void ensurePage().catch(() => {})
+        }
       }
-      const page = await track(browser.newPage({ url }))
-      addPage(page, true)
-      return page
+    },
+    async replaceTab(targetId, url) {
+      if (disposed) throw new Error("Browser session is disposed")
+      const replaced = pages.get(targetId)
+      if (!replaced) throw new Error(`Browser tab not found: ${targetId}`)
+      const replacementUrl = url ?? replaced.url ?? newTabUrl
+      ensureGeneration += 1
+      explicitPageCreations += 1
+      removePage(replaced, false)
+      closePageBestEffort(replaced)
+      try {
+        const replacement = await track(createLocalPage({ url: replacementUrl }))
+        if (disposed) {
+          closePageBestEffort(replacement)
+          throw new Error("Browser session is disposed")
+        }
+
+        addPage(replacement, true)
+        return replacement
+      } finally {
+        explicitPageCreations -= 1
+        if (!disposed && explicitPageCreations === 0 && order.length === 0 && !ensuringPage) {
+          void ensurePage().catch(() => {})
+        }
+      }
     },
     async closeTab(targetId = selectedTargetId) {
       if (!targetId) return false
@@ -196,9 +270,11 @@ export function createBrowserSession(
     dispose() {
       if (disposed) return
       disposed = true
+      ensureGeneration += 1
       unsubscribeLifecycle()
       for (const unsubscribe of pageUnsubscribers.values()) unsubscribe()
       pageUnsubscribers.clear()
+      queuedCreatedPages.clear()
       listeners.clear()
     },
   }

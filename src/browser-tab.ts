@@ -21,6 +21,7 @@ export type BrowserTabController = {
   show: () => BrowserControlStatus
   open: (url: string) => Promise<BrowserControlStatus>
   newTab: (url?: string) => Promise<BrowserControlStatus>
+  recoverTab: (targetId: string) => Promise<BrowserControlStatus>
   selectTab: (targetId: string) => BrowserControlStatus
   closeTab: (targetId?: string) => Promise<BrowserControlStatus>
   cycleTab: (direction: 1 | -1) => BrowserControlStatus
@@ -138,6 +139,23 @@ export function createBrowserTabController(
       const page = await session.newTab(normalized)
       expectedUrls.set(page.targetId, normalized)
       return status()
+    },
+    async recoverTab(targetId) {
+      const failed = session.page(targetId)
+      if (!failed) throw new Error(`Browser tab not found: ${targetId}`)
+      const replacementUrl = expectedUrls.get(targetId) ?? failed.url ?? initialUrl
+      tab.show()
+      tab.setLoading(true)
+      try {
+        const replacement = await session.replaceTab(targetId, replacementUrl)
+        expectedUrls.delete(targetId)
+        expectedUrls.set(replacement.targetId, replacementUrl)
+        tab.setLoading(replacement.loading)
+        return status()
+      } catch (error) {
+        tab.setLoading(false)
+        throw error
+      }
     },
     selectTab(targetId) {
       if (!session.select(targetId)) throw new Error(`Browser tab not found: ${targetId}`)

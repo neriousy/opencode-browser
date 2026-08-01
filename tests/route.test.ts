@@ -147,6 +147,49 @@ test("closes a disposed view immediately and gates the next mount on that cleanu
   expect(events).toEqual(["first:start", "first:close", "second:start", "second:focus"])
 })
 
+test("does not let a poisoned target's slow cleanup block a different target", async () => {
+  const transitions = createBrowserViewTransitions()
+  const events: string[] = []
+  let releasePoisonedClose = () => {}
+  const poisoned: BrowserRouteView = {
+    async start() {},
+    async close() {
+      events.push("poisoned:close")
+      await new Promise<void>((resolve) => {
+        releasePoisonedClose = resolve
+      })
+    },
+    focus() {},
+  }
+  const replacement: BrowserRouteView = {
+    async start() {
+      events.push("replacement:start")
+    },
+    async close() {},
+    focus() {
+      events.push("replacement:focus")
+    },
+  }
+
+  await transitions.mount(
+    poisoned,
+    () => false,
+    () => false,
+    "target-a",
+  )
+  const poisonedClose = transitions.unmount(poisoned, "target-a")
+  await transitions.mount(
+    replacement,
+    () => false,
+    () => true,
+    "target-b",
+  )
+
+  expect(events).toEqual(["poisoned:close", "replacement:start", "replacement:focus"])
+  releasePoisonedClose()
+  await poisonedClose
+})
+
 test("does not auto-focus after delayed start when the caller's focus target changed", async () => {
   const transitions = createBrowserViewTransitions()
   const events: string[] = []

@@ -85,6 +85,10 @@ function fakeSession(
       events.push(`new-tab:${url ?? "default"}`)
       return page
     },
+    replaceTab: async (targetId, url) => {
+      events.push(`replace-tab:${targetId}:${url ?? "current"}`)
+      return page
+    },
     closeTab: async (targetId) => {
       events.push(`close-tab:${targetId ?? "selected"}`)
       return true
@@ -397,6 +401,139 @@ test("the delayed browser surface preserves address focus without writing tab lo
     setVisible(false)
     await setup.flush()
     await new Promise((resolve) => setTimeout(resolve, 0))
+    setup.renderer.destroy()
+  }
+})
+
+test("a browser surface reports a startup failure for target replacement", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
+  const page = fakePage()
+  const tab = createBrowserTabState()
+  tab.show()
+  const failures: Array<{ page: BrowserSessionPage; error: unknown }> = []
+  let starts = 0
+  const color = RGBA.fromValues(220, 220, 220, 255)
+  const context = {
+    renderer: setup.renderer,
+    theme: {
+      border: { default: color },
+      text: {
+        default: color,
+        subdued: color,
+        action: { primary: { default: color, focused: color } },
+      },
+      background: { default: color, surface: { offset: color } },
+    },
+    ui: { toast: { show() {} } },
+  } as unknown as Context
+
+  try {
+    await render(
+      () => (
+        <BrowserSurface
+          context={context}
+          page={page}
+          tab={tab}
+          transitions={createBrowserViewTransitions()}
+          restoreFocus={() => undefined}
+          registerSurface={() => () => {}}
+          shouldAutoFocus={() => true}
+          onStartFailure={(failedPage, error) => failures.push({ page: failedPage as BrowserSessionPage, error })}
+          createRenderable={(renderer, options) => {
+            const surface = new BoxRenderable(
+              renderer,
+              options as unknown as ConstructorParameters<typeof BoxRenderable>[1],
+            )
+            return Object.assign(surface, {
+              async start() {
+                starts += 1
+                throw new Error("CDP Page.startScreencast timed out after 10000ms")
+              },
+              async close() {},
+              handleKeyPress() {},
+              handlePaste() {},
+            }) as unknown as BrowserRenderable
+          }}
+        />
+      ),
+      setup.renderer,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(failures).toHaveLength(1)
+    expect(starts).toBe(2)
+    expect(failures[0]?.page).toBe(page)
+    expect(failures[0]?.error).toEqual(new Error("CDP Page.startScreencast timed out after 10000ms"))
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("a browser surface retries its Presentation before replacing the Shared Browser Page", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
+  const page = fakePage()
+  const tab = createBrowserTabState()
+  tab.show()
+  const failures: unknown[] = []
+  let starts = 0
+  let started = 0
+  const color = RGBA.fromValues(220, 220, 220, 255)
+  const context = {
+    renderer: setup.renderer,
+    theme: {
+      border: { default: color },
+      text: {
+        default: color,
+        subdued: color,
+        action: { primary: { default: color, focused: color } },
+      },
+      background: { default: color, surface: { offset: color } },
+    },
+    ui: { toast: { show() {} } },
+  } as unknown as Context
+
+  try {
+    await render(
+      () => (
+        <BrowserSurface
+          context={context}
+          page={page}
+          tab={tab}
+          transitions={createBrowserViewTransitions()}
+          restoreFocus={() => undefined}
+          registerSurface={() => () => {}}
+          shouldAutoFocus={() => true}
+          onStarted={() => {
+            started += 1
+          }}
+          onStartFailure={(_failedPage, error) => failures.push(error)}
+          createRenderable={(renderer, options) => {
+            const surface = new BoxRenderable(
+              renderer,
+              options as unknown as ConstructorParameters<typeof BoxRenderable>[1],
+            )
+            return Object.assign(surface, {
+              async start() {
+                starts += 1
+                if (starts === 1) throw new Error("ambiguous Presentation start")
+              },
+              async close() {},
+              handleKeyPress() {},
+              handlePaste() {},
+            }) as unknown as BrowserRenderable
+          }}
+        />
+      ),
+      setup.renderer,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(starts).toBe(2)
+    expect(started).toBe(1)
+    expect(failures).toEqual([])
+  } finally {
     setup.renderer.destroy()
   }
 })

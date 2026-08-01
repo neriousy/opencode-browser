@@ -247,6 +247,39 @@ describe("browser control server", () => {
     }
   })
 
+  test("invalidates deduplicated new-tab results when the browser generation changes", async () => {
+    let generation = 1
+    let calls = 0
+    const server = await startBrowserControlServer(
+      {
+        show: () => status(true),
+        open: () => status(true),
+        newTab() {
+          calls += 1
+          const current = status(true)
+          return { ...current, pageTargetId: `target-${generation}` }
+        },
+        hide: () => status(),
+        status,
+      },
+      { token: "secret-token" },
+    )
+    const command = { command: "new_tab", requestId: "agent-new-generation" } as const
+
+    try {
+      expect((await callBrowserControl(server.endpoint, server.token, command)).pageTargetId).toBe("target-1")
+      generation = 2
+      expect((await callBrowserControl(server.endpoint, server.token, command)).pageTargetId).toBe("target-1")
+
+      server.resetRequestCache!()
+
+      expect((await callBrowserControl(server.endpoint, server.token, command)).pageTargetId).toBe("target-2")
+      expect(calls).toBe(2)
+    } finally {
+      await server.close()
+    }
+  })
+
   test("rejects malformed tracked-tab state returned by the controller", async () => {
     const malformed = {
       ...status(),

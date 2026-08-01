@@ -176,11 +176,17 @@ export type BrowserRouteView = {
 }
 
 export function createBrowserViewTransitions() {
-  let cleanupBarrier = Promise.resolve()
+  const defaultTarget = Symbol("default-browser-view")
+  const cleanupBarriers = new Map<unknown, Promise<void>>()
 
   return {
-    mount(view: BrowserRouteView, disposed: () => boolean, shouldAutoFocus: () => boolean = () => true) {
-      const ready = cleanupBarrier
+    mount(
+      view: BrowserRouteView,
+      disposed: () => boolean,
+      shouldAutoFocus: () => boolean = () => true,
+      target: unknown = defaultTarget,
+    ) {
+      const ready = cleanupBarriers.get(target) ?? Promise.resolve()
       return ready.then(async () => {
         if (disposed()) return
         try {
@@ -192,7 +198,7 @@ export function createBrowserViewTransitions() {
         if (!disposed() && shouldAutoFocus()) view.focus()
       })
     },
-    unmount(view: BrowserRouteView) {
+    unmount(view: BrowserRouteView, target: unknown = defaultTarget) {
       let close: Promise<void>
       try {
         close = Promise.resolve(view.close())
@@ -203,7 +209,12 @@ export function createBrowserViewTransitions() {
         () => {},
         () => {},
       )
-      cleanupBarrier = Promise.all([cleanupBarrier, settledClose]).then(() => {})
+      const previous = cleanupBarriers.get(target) ?? Promise.resolve()
+      const cleanupBarrier = Promise.all([previous, settledClose]).then(() => {})
+      cleanupBarriers.set(target, cleanupBarrier)
+      void cleanupBarrier.then(() => {
+        if (cleanupBarriers.get(target) === cleanupBarrier) cleanupBarriers.delete(target)
+      })
       return close
     },
   }

@@ -139,21 +139,28 @@ export async function addBrowserMcpV2(
   context: Plugin.Context,
   location: V2McpLocation,
   registration: V2McpRegistration,
+  signal?: AbortSignal,
 ) {
   const inputLocation = queryLocation(location)
   try {
-    await context.client.mcp.add({
-      server: registration.name,
-      location: inputLocation,
-      config: registration.config,
-    })
+    await context.client.mcp.add(
+      {
+        server: registration.name,
+        location: inputLocation,
+        config: registration.config,
+      },
+      signal ? { signal } : undefined,
+    )
   } catch (error) {
     throw new Error(`Failed to register ${registration.name}: ${formatError(error)}`, { cause: error })
   }
 
   let servers: V2McpListOutput
   try {
-    servers = (await context.client.mcp.list({ location: inputLocation })) as V2McpListOutput
+    servers = (await context.client.mcp.list(
+      { location: inputLocation },
+      signal ? { signal } : undefined,
+    )) as V2McpListOutput
   } catch (error) {
     throw new Error(`Failed to inspect status for ${registration.name}: ${formatError(error)}`, { cause: error })
   }

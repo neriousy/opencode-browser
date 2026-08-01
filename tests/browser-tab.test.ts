@@ -26,6 +26,10 @@ function singlePageSession(page: BrowserSessionPage, events: string[] = []): Bro
       return page
     },
     newTab: async () => page,
+    replaceTab: async (targetId, url) => {
+      events.push(`replace:${targetId}:${url ?? "current"}`)
+      return page
+    },
     closeTab: async (targetId) => targetId === undefined || targetId === page.targetId,
     async settle() {},
     dispose() {},
@@ -222,5 +226,20 @@ describe("v2 browser tab controller", () => {
 
     expect(events).toEqual(["back", "forward", "reload", "stop", "cycle:1", "cycle:-1"])
     expect(controller.status()).toMatchObject({ visible: true, pageTargetId: page.targetId })
+  })
+
+  test("recovers a failed presentation by replacing the poisoned target at its expected URL", async () => {
+    const tab = createBrowserTabState()
+    const events: string[] = []
+    const page = controlledPage({
+      getUrl: () => "https://partially-loaded.example",
+      goto: async () => ({}),
+    })
+    const controller = createBrowserTabController(tab, singlePageSession(page, events), "https://initial.example")
+
+    await controller.open("https://expected.example")
+    await expect(controller.recoverTab(page.targetId)).resolves.toMatchObject({ visible: true })
+
+    expect(events).toContain(`replace:${page.targetId}:https://expected.example/`)
   })
 })

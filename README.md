@@ -47,7 +47,7 @@ The plugin first looks for a package-managed Chrome and then for a supported sys
 Chrome for Testing build explicitly:
 
 ```sh
-npx --yes opentui-browser@0.2.0 install
+npx --yes opentui-browser@0.2.1 install
 ```
 
 OpenCode deliberately installs plugins with package lifecycle scripts disabled, so browser provisioning is never hidden
@@ -68,7 +68,7 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
   "mouse": true,
   "plugins": [
     {
-      "package": "@neriousy/opencode-browser@0.3.0",
+      "package": "@neriousy/opencode-browser@0.3.1",
       "options": {
         "url": "https://example.com"
       }
@@ -78,7 +78,7 @@ OpenCode V2 reads TUI configuration from `~/.config/opencode/cli.json`, or from
 ```
 
 OpenCode resolves the package's `./tui` export, so there is no separate MCP or server-plugin installation step. If no
-options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.3.0"]` form also works.
+options are needed, the shorter `"plugins": ["@neriousy/opencode-browser@0.3.1"]` form also works.
 
 Native session tabs are optional in OpenCode, but enabling them is recommended: the plugin can then keep the Browser
 item beside the session items after you return to OpenCode. Mouse capture defaults to enabled; the explicit `mouse`
@@ -112,6 +112,7 @@ Restart `opencode2` after changing the package or its options.
 - Press `Ctrl-L`/`Cmd-L` to focus and select the address. `Escape` abandons an edit and restores the live page URL.
 - Press `Ctrl-Tab` and `Ctrl-Shift-Tab` to cycle Chromium tabs. `Cmd-[`/`Cmd-]` and `Alt-Left`/`Alt-Right` navigate
   history.
+- Press `Ctrl-Shift-R`/`Cmd-Shift-R`, or choose **Reset browser page**, to replace an unresponsive Chromium target.
 - Press `Ctrl-Shift-B`, select **Return to OpenCode**, or click an OpenCode session tab to hide the browser without
   closing Chrome.
 - Click the Browser item's `×`, or choose **Close browser tab**, to remove the Browser item. `/browser` reopens it with
@@ -121,6 +122,10 @@ Clicks, hover states, typing, pasting, page scrolling, and link navigation are f
 navigation, the selected Chromium tab and fixed-width toolbar status show a loading indicator. Links using
 `target="_blank"` and `window.open()` are adopted as real Chromium tabs and selected in the TUI; closing a page selects
 its adjacent tab, and closing the final page creates a fresh welcome tab.
+
+If a Presentation start times out, the plugin first retries it on the same Shared Browser Page and then replaces only
+that target if it is still unresponsive. If the root CDP connection dies, the plugin retires the entire generation,
+waits for its Chrome process and profile cleanup, launches a fresh generation, and refreshes the DevTools MCP endpoint.
 
 ### What “browser tab” means in V2
 

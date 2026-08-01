@@ -51,6 +51,7 @@ export type BrowserControlHandlers = {
 export type BrowserControlServer = {
   endpoint: string
   token: string
+  resetRequestCache?: () => void
   close: () => Promise<void>
 }
 
@@ -141,6 +142,7 @@ export async function startBrowserControlServer(
   return {
     endpoint: `http://127.0.0.1:${address.port}/control`,
     token,
+    resetRequestCache: () => executor.clear(),
     close: () =>
       (closePromise ??= closeServer(server, sockets).finally(() => {
         executor.clear()

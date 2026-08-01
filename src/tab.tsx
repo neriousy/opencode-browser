@@ -1,7 +1,7 @@
 import type { Context, Slot } from "@opencode-ai/plugin/tui/context"
 import { CliRenderEvents, InputRenderable, TextAttributes, type Renderable } from "@opentui/core"
 import { useTerminalDimensions, type JSX } from "@opentui/solid"
-import { BrowserRenderable, type BrowserPage, type BrowserRenderableOptions } from "opentui-browser"
+import { BrowserRenderable, type BrowserRenderableOptions } from "opentui-browser"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type { BrowserSession, BrowserSessionPage } from "./browser-session.js"
 import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
@@ -84,6 +84,8 @@ export function BrowserWorkspace(props: {
   let restoreFocus: Renderable | undefined
   let addressInput: InputRenderable | undefined
   let browserSurface: BrowserRenderable | undefined
+  let automaticRecoveryArmed = true
+  let recovery: Promise<unknown> | undefined
 
   const currentAddressInput = () =>
     addressInput && !addressInput.isDestroyed
@@ -173,12 +175,39 @@ export function BrowserWorkspace(props: {
       title,
       message: error instanceof Error ? error.message : String(error),
     })
-  const runBrowserAction = <Value,>(title: string, action: () => Value | Promise<Value>) => {
+  const runBrowserAction = <Value,>(title: string, action: () => Value | Promise<Value>): Promise<void> | undefined => {
     try {
-      return Promise.resolve(action()).catch((error: unknown) => showError(title, error))
+      return Promise.resolve(action()).then(
+        () => {},
+        (error: unknown) => showError(title, error),
+      )
     } catch (error) {
       showError(title, error)
     }
+  }
+  const recoverFailedSurface = (page: BrowserSessionPage, error: unknown) => {
+    if (props.session.page(page.targetId) !== page) return
+    if (!automaticRecoveryArmed || recovery) {
+      showError("Browser failed to start", error)
+      return
+    }
+    automaticRecoveryArmed = false
+    const operation = props.controller.recoverTab(page.targetId)
+    recovery = operation
+    void operation
+      .catch((recoveryError: unknown) => {
+        showError(
+          "Browser recovery failed",
+          new Error(
+            `${error instanceof Error ? error.message : String(error)}; ${
+              recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
+            }`,
+          ),
+        )
+      })
+      .finally(() => {
+        if (recovery === operation) recovery = undefined
+      })
   }
 
   const show = () => {
@@ -276,6 +305,20 @@ export function BrowserWorkspace(props: {
         bind: "ctrl+t,super+t",
         run() {
           return runBrowserAction("New tab failed", () => props.controller.newTab())
+        },
+      },
+      {
+        id: "browser.tab.reset",
+        title: "Reset browser page",
+        description: "Replace the selected Chromium page when its presentation becomes unresponsive",
+        group: "Browser",
+        palette: true,
+        bind: "ctrl+shift+r,super+shift+r",
+        run() {
+          const page = selectedPage()
+          if (!page) return
+          automaticRecoveryArmed = false
+          return runBrowserAction("Browser reset failed", () => props.controller.recoverTab(page.targetId))
         },
       },
       {
@@ -419,6 +462,10 @@ export function BrowserWorkspace(props: {
                     restoreFocus={() => restoreFocus}
                     registerSurface={registerBrowserSurface}
                     shouldAutoFocus={() => !(currentAddressInput()?.focused ?? false)}
+                    onStarted={() => {
+                      automaticRecoveryArmed = true
+                    }}
+                    onStartFailure={recoverFailedSurface}
                   />
                 )}
               </>
@@ -868,12 +915,14 @@ function BrowserTabStrip(props: {
 
 export function BrowserSurface(props: {
   readonly context: Context
-  readonly page: BrowserPage
+  readonly page: BrowserSessionPage
   readonly tab: BrowserTabState
   readonly transitions: ReturnType<typeof createBrowserViewTransitions>
   readonly restoreFocus: () => Renderable | undefined
   readonly registerSurface: (surface: BrowserRenderable) => () => void
   readonly shouldAutoFocus: () => boolean
+  readonly onStarted?: (page: BrowserSessionPage) => void
+  readonly onStartFailure?: (page: BrowserSessionPage, error: unknown) => void
   readonly createRenderable?: (renderer: Context["renderer"], options: BrowserRenderableOptions) => BrowserRenderable
 }) {
   let view: BrowserRenderable
@@ -908,16 +957,28 @@ export function BrowserSurface(props: {
   let disposed = false
 
   onMount(() => {
-    void props.transitions
-      .mount(view, () => disposed, props.shouldAutoFocus)
-      .catch((error: unknown) => {
+    const mount = () => props.transitions.mount(view, () => disposed, props.shouldAutoFocus, props.page.targetId)
+    void (async () => {
+      try {
+        await mount()
+      } catch {
         if (disposed) return
-        props.context.ui.toast.show({
-          variant: "error",
-          title: "Browser failed to start",
-          message: error instanceof Error ? error.message : String(error),
-        })
+        // The first retry lets ChromiumPage reconcile an ambiguous Page.startScreencast timeout in place.
+        await mount()
+      }
+      if (!disposed) props.onStarted?.(props.page)
+    })().catch((error: unknown) => {
+      if (disposed) return
+      if (props.onStartFailure) {
+        props.onStartFailure(props.page, error)
+        return
+      }
+      props.context.ui.toast.show({
+        variant: "error",
+        title: "Browser failed to start",
+        message: error instanceof Error ? error.message : String(error),
       })
+    })
   })
 
   onCleanup(() => {
@@ -927,7 +988,7 @@ export function BrowserSurface(props: {
       const target = props.restoreFocus()
       if (!props.tab.snapshot().active && target && !target.isDestroyed) target.focus()
     }
-    void props.transitions.unmount(view).then(restore, restore)
+    void props.transitions.unmount(view, props.page.targetId).then(restore, restore)
   })
 
   return view as unknown as JSX.Element

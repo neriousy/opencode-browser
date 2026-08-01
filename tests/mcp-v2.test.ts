@@ -146,11 +146,11 @@ describe("v2 MCP registration", () => {
   test("uses add then list, checks connected status, and removes only owned servers", async () => {
     const calls: Array<{ operation: string; input: unknown; signal?: AbortSignal }> = []
     const context = contextWithMcp({
-      add: async (input: unknown) => {
-        calls.push({ operation: "add", input })
+      add: async (input: unknown, options?: { signal?: AbortSignal }) => {
+        calls.push({ operation: "add", input, ...(options?.signal ? { signal: options.signal } : {}) })
       },
-      list: async (input: unknown) => {
-        calls.push({ operation: "list", input })
+      list: async (input: unknown, options?: { signal?: AbortSignal }) => {
+        calls.push({ operation: "list", input, ...(options?.signal ? { signal: options.signal } : {}) })
         return listOutput([{ name: CONTROL_MCP_NAME, status: { status: "connected" } }])
       },
       remove: async (input: unknown, options?: { signal?: AbortSignal }) => {
@@ -166,7 +166,7 @@ describe("v2 MCP registration", () => {
 
     await removeBrowserMcpsV2(context, location, [CONTROL_MCP_NAME])
     markBrowserMcpNameOwnedV2(context, location, CONTROL_MCP_NAME)
-    await addBrowserMcpV2(context, location, registration)
+    await addBrowserMcpV2(context, location, registration, abort.signal)
     await assertBrowserMcpNamesAvailableV2(context, location, [CONTROL_MCP_NAME])
     await removeBrowserMcpsV2(context, location, [CONTROL_MCP_NAME, CONTROL_MCP_NAME], abort.signal)
 
@@ -178,10 +178,12 @@ describe("v2 MCP registration", () => {
           location: { directory: "/workspace", workspace: "workspace-1" },
           config: registration.config,
         },
+        signal: abort.signal,
       },
       {
         operation: "list",
         input: { location: { directory: "/workspace", workspace: "workspace-1" } },
+        signal: abort.signal,
       },
       {
         operation: "list",

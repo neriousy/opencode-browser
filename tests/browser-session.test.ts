@@ -142,35 +142,45 @@ describe("browser session", () => {
     session.dispose()
   })
 
-  test("reuses the pending replacement when a tab is opened while the final target is closing", async () => {
+  test("gives an explicit new tab its own target and tombstones a late implicit replacement", async () => {
     const browser = new FakeBrowser()
     const first = await browser.newPage({ url: "https://first.test" })
     const session = createBrowserSession(browser, first, "https://welcome.test")
     const createPage = browser.newPage.bind(browser)
-    let releaseReplacement!: () => void
-    const replacementGate = new Promise<void>((resolve) => {
-      releaseReplacement = resolve
+    let releaseFallback!: () => void
+    const fallbackGate = new Promise<void>((resolve) => {
+      releaseFallback = resolve
+    })
+    let releaseExplicit!: () => void
+    const explicitGate = new Promise<void>((resolve) => {
+      releaseExplicit = resolve
     })
     let replacementRequests = 0
     browser.newPage = async (options = {}) => {
       replacementRequests += 1
-      await replacementGate
+      await (replacementRequests === 1 ? fallbackGate : explicitGate)
       return createPage(options)
     }
+    const observed: ReturnType<typeof session.snapshot>[] = []
+    session.subscribe((snapshot) => observed.push(snapshot))
 
     browser.destroy(first)
-    const opened = session.newTab("https://welcome.test")
+    const opened = session.newTab("https://explicit.test")
 
-    expect(replacementRequests).toBe(1)
-    releaseReplacement()
-    const replacement = await opened
+    expect(replacementRequests).toBe(2)
+    releaseExplicit()
+    const explicit = await opened
+    releaseFallback()
     await session.settle()
 
-    expect(replacementRequests).toBe(1)
+    expect(replacementRequests).toBe(2)
     expect(session.snapshot()).toEqual({
-      selectedTargetId: replacement.targetId,
-      tabs: [{ targetId: replacement.targetId, title: "", url: "https://welcome.test", loading: false }],
+      selectedTargetId: explicit.targetId,
+      tabs: [{ targetId: explicit.targetId, title: "", url: "https://explicit.test", loading: false }],
     })
+    expect(browser.pages.filter((page) => page.url === "https://welcome.test")).toHaveLength(1)
+    expect(browser.pages.find((page) => page.url === "https://welcome.test")?.closed).toBe(true)
+    expect(observed.flatMap((snapshot) => snapshot.tabs).some((tab) => tab.url === "https://welcome.test")).toBe(false)
     session.dispose()
   })
 
@@ -188,6 +198,49 @@ describe("browser session", () => {
     expect(first.closed).toBe(true)
     expect(session.snapshot().tabs.map((tab) => tab.targetId)).toEqual([second.targetId, third.targetId])
 
+    session.dispose()
+  })
+
+  test("replaces a poisoned page without exposing it again or waiting for its slow close", async () => {
+    const browser = new FakeBrowser()
+    const poisoned = await browser.newPage({ url: "https://poisoned.test/work" })
+    const session = createBrowserSession(browser, poisoned, "https://welcome.test")
+    const createPage = browser.newPage.bind(browser)
+    let releaseReplacement!: () => void
+    const replacementGate = new Promise<void>((resolve) => {
+      releaseReplacement = resolve
+    })
+    browser.newPage = async (options = {}) => {
+      await replacementGate
+      return createPage(options)
+    }
+    let releaseClose!: () => void
+    poisoned.close = async () => {
+      poisoned.closed = true
+      await new Promise<void>((resolve) => {
+        releaseClose = resolve
+      })
+    }
+
+    const replacing = session.replaceTab(poisoned.targetId, poisoned.url)
+    await Promise.resolve()
+
+    expect(session.page(poisoned.targetId)).toBeUndefined()
+    expect(session.snapshot()).toEqual({ tabs: [] })
+    expect(poisoned.closed).toBe(true)
+
+    releaseReplacement()
+    const replacement = await replacing
+
+    expect(replacement.targetId).not.toBe(poisoned.targetId)
+    expect(session.page(poisoned.targetId)).toBeUndefined()
+    expect(session.snapshot()).toEqual({
+      selectedTargetId: replacement.targetId,
+      tabs: [{ targetId: replacement.targetId, title: "", url: poisoned.url, loading: false }],
+    })
+
+    releaseClose()
+    await session.settle()
     session.dispose()
   })
 })
