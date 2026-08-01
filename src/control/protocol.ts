@@ -46,7 +46,6 @@ const ControlRequestId = Schema.String.annotate({ message: "requestId must be a 
 )
 
 export const BrowserControlCommand = Schema.Union([
-  Schema.Struct({ command: Schema.Literal("show") }),
   Schema.Struct({
     command: Schema.Literal("open"),
     url: controlUrl("open").annotateKey({ messageMissingKey: "open requires a URL" }),
@@ -62,7 +61,6 @@ export const BrowserControlCommand = Schema.Union([
   }),
   Schema.Struct({ command: Schema.Literal("close_tab"), tabId: Schema.optionalKey(ControlTabId) }),
   Schema.Struct({ command: Schema.Literal("list_tabs") }),
-  Schema.Struct({ command: Schema.Literal("hide") }),
   Schema.Struct({ command: Schema.Literal("status") }),
 ])
 export type BrowserControlCommand = typeof BrowserControlCommand.Type
@@ -82,13 +80,11 @@ const decodeSuccessResponse = Schema.decodeUnknownSync(BrowserControlSuccessResp
 const isErrorPayload = Schema.is(BrowserControlErrorPayload)
 
 const CONTROL_COMMAND_NAMES = new Set<BrowserControlCommand["command"]>([
-  "show",
   "open",
   "new_tab",
   "select_tab",
   "close_tab",
   "list_tabs",
-  "hide",
   "status",
 ])
 

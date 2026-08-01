@@ -10,7 +10,7 @@ import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
 import { BrowserToolbar } from "./browser-toolbar.js"
 import { browserAddressValue } from "./browser-ui.js"
 import { BROWSER_MODE } from "./constants.js"
-import { createBrowserPresentationTransitions } from "./presentation.js"
+import { createBrowserPresentationReadiness, createBrowserPresentationTransitions } from "./presentation.js"
 
 export function BrowserWorkspace(props: {
   readonly context: Context
@@ -26,6 +26,7 @@ export function BrowserWorkspace(props: {
   }) => JSX.Element
 }) {
   const surfaceTransitions = createBrowserPresentationTransitions()
+  const surfaceReadiness = createBrowserPresentationReadiness()
   const [snapshot, setSnapshot] = createSignal(props.tab.snapshot())
   const [sessionSnapshot, setSessionSnapshot] = createSignal(props.session.snapshot())
   const selectedTab = createMemo(
@@ -52,6 +53,10 @@ export function BrowserWorkspace(props: {
   let browserSurface: BrowserRenderable | undefined
   let automaticRecoveryArmed = true
   let recovery: Promise<unknown> | undefined
+  let activeForegroundNavigation: AbortController | undefined
+  const cancelForegroundNavigation = (message: string) => {
+    activeForegroundNavigation?.abort(new Error(message))
+  }
 
   const currentAddressInput = () =>
     addressInput && !addressInput.isDestroyed
@@ -100,8 +105,20 @@ export function BrowserWorkspace(props: {
   onMount(() => {
     setSnapshot(props.tab.snapshot())
     setSessionSnapshot(props.session.snapshot())
-    onCleanup(props.tab.subscribe(setSnapshot))
+    onCleanup(
+      props.tab.subscribe((next) => {
+        const wasActive = snapshot().active
+        setSnapshot(next)
+        if (wasActive && !next.active) {
+          cancelForegroundNavigation("Browser navigation was cancelled because the Browser workspace was hidden")
+        }
+      }),
+    )
     onCleanup(props.session.subscribe(setSessionSnapshot))
+  })
+  onCleanup(() => {
+    cancelForegroundNavigation("Browser workspace closed")
+    surfaceReadiness.close()
   })
 
   let popMode: (() => void) | undefined
@@ -116,6 +133,7 @@ export function BrowserWorkspace(props: {
   onCleanup(() => popMode?.())
 
   let selectedRoute: string | undefined
+  let observedRoute: string | undefined
   createEffect(() => {
     const current = route()
     const identity =
@@ -124,6 +142,10 @@ export function BrowserWorkspace(props: {
         : current.type === "session"
           ? `session:${current.sessionID}`
           : `plugin:${current.id}:${current.name}:${JSON.stringify(current.data ?? {})}`
+    if (observedRoute !== undefined && observedRoute !== identity) {
+      cancelForegroundNavigation("Browser navigation was cancelled because the OpenCode route changed")
+    }
+    observedRoute = identity
     if (!snapshot().active) {
       selectedRoute = undefined
       return
@@ -152,6 +174,7 @@ export function BrowserWorkspace(props: {
     }
   }
   const recoverFailedSurface = (tabId: string, page: BrowserSessionPage, error: unknown) => {
+    surfaceReadiness.failed(page, error)
     if (props.session.page(tabId) !== page) return
     if (!automaticRecoveryArmed || recovery) {
       showError("Browser failed to start", error)
@@ -176,14 +199,98 @@ export function BrowserWorkspace(props: {
       })
   }
 
-  const show = () => {
-    props.controller.show()
+  const show = async () => {
     props.context.ui.dialog.clear()
+    try {
+      await props.controller.show()
+    } catch (error) {
+      showError("Open browser failed", error)
+    }
   }
+  const waitForSurface = (page: BrowserSessionPage, signal: AbortSignal) =>
+    props.renderSurface ? Promise.resolve() : surfaceReadiness.wait(page, signal)
+  const runForegroundNavigation = (
+    operation: (signal: AbortSignal) => ReturnType<BrowserTabController["open"]>,
+  ): ReturnType<BrowserTabController["open"]> => {
+    cancelForegroundNavigation("Browser navigation was superseded by a newer request")
+    const request = new AbortController()
+    activeForegroundNavigation = request
+    return operation(request.signal)
+      .catch((error: unknown) => {
+        if (request.signal.aborted) return props.controller.status()
+        throw error
+      })
+      .finally(() => {
+        if (activeForegroundNavigation === request) activeForegroundNavigation = undefined
+      })
+  }
+  const navigate = (value: string) =>
+    runForegroundNavigation((signal) =>
+      props.controller.open(value, {
+        signal,
+        beforeNavigate: async (page) => {
+          props.tab.show()
+          await waitForSurface(page, signal)
+        },
+      }),
+    )
   const open = async (value: string) => {
-    await props.controller.open(value).catch((error: unknown) => showError("Navigation failed", error))
     props.context.ui.dialog.clear()
+    await navigate(value).catch((error: unknown) => showError("Navigation failed", error))
   }
+  const newTab = async (value?: string) => {
+    props.context.ui.dialog.clear()
+    try {
+      if (value) {
+        await runForegroundNavigation((signal) =>
+          props.controller.newTab(value, {
+            signal,
+            beforeNavigate: async (page) => {
+              props.tab.show()
+              await waitForSurface(page, signal)
+            },
+          }),
+        )
+      } else {
+        cancelForegroundNavigation("Browser navigation was superseded by a new tab")
+        await props.controller.newTab()
+        props.tab.show()
+      }
+    } catch (error) {
+      showError("New tab failed", error)
+    }
+  }
+  const selectTab = async (tabId: string) => {
+    if (props.session.snapshot().selectedTabId === tabId) {
+      props.tab.show()
+      return props.controller.status()
+    }
+    cancelForegroundNavigation("Browser navigation was cancelled because another tab was selected")
+    const next = await props.controller.selectTab(tabId)
+    props.tab.show()
+    return next
+  }
+  const cycleTab = (direction: 1 | -1) => {
+    const current = props.session.snapshot()
+    if (current.tabs.length === 0) return Promise.reject(new Error("No browser tab is available"))
+    const index = current.selectedTabId ? current.tabs.findIndex((item) => item.tabId === current.selectedTabId) : -1
+    const nextIndex = index < 0 ? 0 : (index + direction + current.tabs.length) % current.tabs.length
+    const next = current.tabs[nextIndex]
+    if (!next) return Promise.reject(new Error("No browser tab is available"))
+    return selectTab(next.tabId)
+  }
+  const closeTab = async (requestedTabId?: string) => {
+    const tabId = requestedTabId ?? props.session.snapshot().selectedTabId
+    if (!tabId) throw new Error("No browser tab is selected")
+    cancelForegroundNavigation("Browser navigation was cancelled because its tab was closed")
+    try {
+      return await props.controller.closeTab(tabId)
+    } catch (error) {
+      if (!props.session.page(tabId)) return props.controller.status()
+      throw error
+    }
+  }
+  const closeSelectedTab = () => closeTab()
   const promptLocation = async () => {
     const value = await props.context.ui.dialog.prompt({
       title: "Open browser location",
@@ -207,7 +314,19 @@ export function BrowserWorkspace(props: {
         run(input) {
           const value = input?.trim()
           if (value) return open(value)
-          show()
+          return show()
+        },
+      },
+      {
+        id: "browser.tab.new.global",
+        title: "New browser tab",
+        description: "Create and show a new browser tab",
+        group: "Browser",
+        palette: true,
+        slash: { name: "browser-new", arguments: true },
+        run(input) {
+          const value = input?.trim()
+          return newTab(value || undefined)
         },
       },
       {
@@ -270,7 +389,7 @@ export function BrowserWorkspace(props: {
         group: "Browser",
         bind: "ctrl+t,super+t",
         run() {
-          return runBrowserAction("New tab failed", () => props.controller.newTab())
+          return newTab()
         },
       },
       {
@@ -296,7 +415,7 @@ export function BrowserWorkspace(props: {
         bind: "ctrl+w",
         enabled: () => !currentAddressInput()?.focused,
         run() {
-          return runBrowserAction("Close tab failed", () => props.controller.closeTab())
+          return runBrowserAction("Close tab failed", closeSelectedTab)
         },
       },
       {
@@ -306,7 +425,7 @@ export function BrowserWorkspace(props: {
         group: "Browser",
         bind: "super+w",
         run() {
-          return runBrowserAction("Close tab failed", () => props.controller.closeTab())
+          return runBrowserAction("Close tab failed", closeSelectedTab)
         },
       },
       {
@@ -316,7 +435,7 @@ export function BrowserWorkspace(props: {
         group: "Browser",
         bind: "ctrl+tab",
         run() {
-          return runBrowserAction("Tab switch failed", () => props.controller.cycleTab(1))
+          return runBrowserAction("Tab switch failed", () => cycleTab(1))
         },
       },
       {
@@ -326,7 +445,7 @@ export function BrowserWorkspace(props: {
         group: "Browser",
         bind: "ctrl+shift+tab",
         run() {
-          return runBrowserAction("Tab switch failed", () => props.controller.cycleTab(-1))
+          return runBrowserAction("Tab switch failed", () => cycleTab(-1))
         },
       },
       {
@@ -392,7 +511,9 @@ export function BrowserWorkspace(props: {
         <BrowserTabStrip
           context={props.context}
           tab={props.tab}
-          controller={props.controller}
+          newTab={newTab}
+          selectTab={selectTab}
+          closeTab={closeTab}
           snapshot={snapshot}
           sessionSnapshot={sessionSnapshot}
         />
@@ -415,6 +536,7 @@ export function BrowserWorkspace(props: {
                   context={props.context}
                   state={() => selectedPageState() ?? selected.page}
                   controller={props.controller}
+                  navigate={navigate}
                   focusBrowserSurface={focusBrowserSurface}
                   registerAddressInput={registerAddressInput}
                 />
@@ -438,8 +560,10 @@ export function BrowserWorkspace(props: {
                     shouldAutoFocus={() => !(currentAddressInput()?.focused ?? false)}
                     onStarted={() => {
                       automaticRecoveryArmed = true
+                      surfaceReadiness.started(selected.page)
                     }}
                     onStartFailure={recoverFailedSurface}
+                    onStopped={(page) => surfaceReadiness.unmounted(page)}
                   />
                 )}
               </>

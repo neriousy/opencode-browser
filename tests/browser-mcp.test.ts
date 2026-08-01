@@ -72,6 +72,10 @@ describe("OpenCode MCP registration", () => {
         "--experimentalPageIdRouting",
         "--no-usage-statistics",
         "--no-performance-crux",
+        "--screenshot-format=webp",
+        "--screenshot-quality=80",
+        "--screenshot-max-width=640",
+        "--screenshot-max-height=640",
       ],
       environment: {
         CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",

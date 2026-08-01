@@ -88,13 +88,16 @@ Restart `opencode2` after changing the package or its options.
 
 ## Use
 
-Run `/browser` or choose **Open browser tab** from the command palette. Run
-`/browser https://example.com` to navigate and show the browser in one step.
+`/browser` reveals the currently selected browser tab when one exists; it does not create another tab. When the browser
+is empty, it creates the local **New tab** page on demand. `/browser https://example.com` reuses the selected tab and
+starts navigation only after its terminal surface has the final viewport. Use
+`/browser-new` or `/browser-new https://example.com` when you explicitly want an additional tab. Both commands are
+available from the slash-command picker and command palette.
 
 | Action                      | Keyboard or UI                                           |
 | --------------------------- | -------------------------------------------------------- |
 | Focus the address           | `Ctrl-L` / `Cmd-L`                                       |
-| New browser tab             | `Ctrl-T` / `Cmd-T`, or `+`                               |
+| New browser tab             | `/browser-new [url]`, `Ctrl-T` / `Cmd-T`, or `+`         |
 | Close selected browser tab  | `Ctrl-W` / `Cmd-W`, or the tab's `×`                     |
 | Next / previous browser tab | `Ctrl-Tab` / `Ctrl-Shift-Tab`                            |
 | Reload or stop loading      | `Ctrl-R` / `Cmd-R`, or the toolbar button                |
@@ -107,8 +110,10 @@ behavior there; `Cmd-W` still closes the page.
 
 Returning to OpenCode hides the browser without closing Electron or its pages, so reopening is fast. **Remove browser
 tabs from strip** also hides every browser page item while keeping the runtime ready; `/browser` restores them.
-Closing the final tracked page closes the browser workspace. The session prepares an internal welcome page so reopening
-stays fast; Host Chrome presents it as **New tab** with an empty address instead of exposing its internal data URL.
+Closing the final tracked page closes the browser workspace and leaves no hidden replacement target. The Electron
+runtime stays ready; the next explicit `/browser`, `open`, or `new_tab` operation creates the next page. A plain
+`/browser` creates the local welcome page on demand and presents it as **New tab** with an empty address instead of
+exposing its internal data URL.
 
 Popup windows are deliberately denied. Use `+` or the controller's `new_tab` tool when a new tracked page is
 required.
@@ -132,16 +137,19 @@ The plugin automatically registers two local MCP servers:
 
 | MCP server                  | Responsibility                                                                        |
 | --------------------------- | ------------------------------------------------------------------------------------- |
-| `opencode-browser-control`  | Show, hide, navigate, create, list, select, and close tracked browser tabs.           |
+| `opencode-browser-control`  | Navigate, create, list, select, and close tracked browser tabs in the background.     |
 | `opencode-browser-devtools` | Inspect and operate the same live Electron pages through `chrome-devtools-mcp@1.6.0`. |
 
-The control server exposes eight tools: `show`, `open`, `new_tab`, `list_tabs`, `select_tab`, `close_tab`,
-`hide`, and `status`.
+The control server exposes six tools: `open`, `new_tab`, `list_tabs`, `select_tab`, `close_tab`, and `status`. Agent
+operations never select the Browser workspace. They can add a browser item to the terminal tab strip and update its
+loading state, but OpenCode stays active until the user runs `/browser` or selects that browser tab.
 
 For reliable agent automation:
 
-1. Use `open` for an ordinary single-page request; it reuses the selected tab, including the initial welcome tab.
-2. Use `new_tab` only when the user requests an additional tab or the task must keep multiple pages open concurrently.
+1. Use `open` for an ordinary single-page request; it reuses the selected tab in the background, including the initial
+   welcome tab.
+2. Use `new_tab` only when the user requests an additional tab or the task must keep multiple pages open concurrently;
+   the new page is also created and selected in the background.
 3. Read its stable logical `tabId`, current CDP `targetId`, URL, and title.
 4. Call Chrome DevTools MCP `list_pages` and match the live page by URL/title.
 5. Use Chrome DevTools MCP's numeric `pageId` for page-scoped DevTools operations.
@@ -158,6 +166,10 @@ retrying the same timed-out call.
 
 The plugin launches the installed Chrome DevTools MCP entry with Node.js. It does not use `npx`, download an MCP
 package during activation, discover system Chrome, or create a second browser runtime.
+
+DevTools screenshots default to WebP at quality 80 and are bounded to 640×640 during capture. The bound keeps even an
+explicit PNG capture below Chrome DevTools MCP's inline-image threshold, so screenshot results remain typed image
+attachments that OpenCode can render in the session feed instead of opaque temporary-file messages.
 
 If the plugin becomes active during an existing agent turn, begin a new turn so OpenCode can refresh its MCP tool
 catalog.
@@ -177,7 +189,8 @@ OpenCode Host UI
 
 Background pages remain available to the user and agent, idle their offscreen paint rate at 1 fps, and do not send
 frames to Kitty. Changing terminal geometry updates the selected page viewport and placement without stretching a stale
-frame.
+frame. Explicit foreground URL commands wait for that viewport and Presentation to be ready before navigation; agent
+navigation remains immediate and offscreen.
 
 OpenCode V2 currently exposes session tabs rather than arbitrary native plugin tabs. The plugin therefore renders a
 composite strip in the global app slot: OpenCode sessions and logical browser pages remain independently owned, while

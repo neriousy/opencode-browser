@@ -3,7 +3,7 @@ import { TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createMemo, createSignal } from "solid-js"
 import type { BrowserSession } from "./browser-session.js"
-import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
+import type { BrowserTabState } from "./browser-tab.js"
 import { browserTabLabel } from "./browser-ui.js"
 
 type BrowserTabItem =
@@ -32,7 +32,9 @@ type BrowserTabItem =
 export function BrowserTabStrip(props: {
   readonly context: Context
   readonly tab: BrowserTabState
-  readonly controller: BrowserTabController
+  readonly newTab: () => Promise<void>
+  readonly selectTab: (tabId: string) => Promise<unknown>
+  readonly closeTab: (tabId: string) => Promise<unknown>
   readonly snapshot: () => ReturnType<BrowserTabState["snapshot"]>
   readonly sessionSnapshot: () => ReturnType<BrowserSession["snapshot"]>
 }) {
@@ -103,16 +105,10 @@ export function BrowserTabStrip(props: {
           busy: item.loading || (props.snapshot().loading && item.tabId === props.sessionSnapshot().selectedTabId),
           attention: false,
           select() {
-            try {
-              props.controller.selectTab(item.tabId)
-            } catch (error) {
-              showBrowserTabError(props.context, error)
-            }
+            void props.selectTab(item.tabId).catch((error: unknown) => showBrowserTabError(props.context, error))
           },
           close() {
-            void props.controller
-              .closeTab(item.tabId)
-              .catch((error: unknown) => showBrowserTabError(props.context, error))
+            void props.closeTab(item.tabId).catch((error: unknown) => showBrowserTabError(props.context, error))
           },
         }))
       : []
@@ -226,7 +222,7 @@ export function BrowserTabStrip(props: {
           onMouseDown={(event) => event.stopPropagation()}
           onMouseUp={(event) => {
             event.stopPropagation()
-            void props.controller.newTab().catch((error: unknown) => showBrowserTabError(props.context, error))
+            void props.newTab()
           }}
         >
           ＋

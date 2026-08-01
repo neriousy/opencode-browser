@@ -27,6 +27,12 @@ export type McpRegistration = {
 
 const require = createRequire(import.meta.url)
 const DEVTOOLS_MCP_ENTRY = require.resolve("chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js")
+export const DEVTOOLS_SCREENSHOT_ARGUMENTS = [
+  "--screenshot-format=webp",
+  "--screenshot-quality=80",
+  "--screenshot-max-width=640",
+  "--screenshot-max-height=640",
+] as const
 
 export const McpServer = Schema.Struct({
   name: Schema.String,
@@ -90,6 +96,7 @@ export function browserMcpRegistrations(
           "--experimentalPageIdRouting",
           "--no-usage-statistics",
           "--no-performance-crux",
+          ...DEVTOOLS_SCREENSHOT_ARGUMENTS,
         ],
         environment: {
           CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",

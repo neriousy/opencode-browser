@@ -4,12 +4,10 @@ const MAX_DEDUPLICATED_NEW_TAB_REQUESTS = 128
 const DEDUPLICATED_NEW_TAB_TTL_MS = 60_000
 
 export type BrowserControlHandlers = {
-  show: () => BrowserControlStatus | Promise<BrowserControlStatus>
   open: (url: string) => BrowserControlStatus | Promise<BrowserControlStatus>
   newTab?: (url?: string) => BrowserControlStatus | Promise<BrowserControlStatus>
   selectTab?: (tabId: string) => BrowserControlStatus | Promise<BrowserControlStatus>
   closeTab?: (tabId?: string) => BrowserControlStatus | Promise<BrowserControlStatus>
-  hide: () => BrowserControlStatus | Promise<BrowserControlStatus>
   status: () => BrowserControlStatus | Promise<BrowserControlStatus>
 }
 
@@ -81,7 +79,6 @@ export function executeBrowserControlCommand(
   handlers: BrowserControlHandlers,
   command: BrowserControlCommand,
 ): BrowserControlStatus | Promise<BrowserControlStatus> {
-  if (command.command === "show") return handlers.show()
   if (command.command === "open") return handlers.open(command.url)
   if (command.command === "new_tab") {
     if (!handlers.newTab) throw new Error("new_tab is unavailable")
@@ -96,6 +93,5 @@ export function executeBrowserControlCommand(
     return handlers.closeTab(command.tabId)
   }
   if (command.command === "list_tabs") return handlers.status()
-  if (command.command === "hide") return handlers.hide()
   return handlers.status()
 }

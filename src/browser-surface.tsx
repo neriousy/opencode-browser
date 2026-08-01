@@ -19,11 +19,12 @@ export function BrowserSurface(props: {
   readonly shouldAutoFocus: () => boolean
   readonly onStarted?: (tabId: string, page: BrowserSessionPage) => void
   readonly onStartFailure?: (tabId: string, page: BrowserSessionPage, error: unknown) => void
+  readonly onStopped?: (page: BrowserSessionPage) => void
   readonly createRenderable?: (renderer: Context["renderer"], options: BrowserRenderableOptions) => BrowserRenderable
 }) {
   let view: BrowserRenderable
   const options: BrowserRenderableOptions = {
-    showLoadingIndicator: false,
+    showLoadingIndicator: true,
     page: props.page,
     width: "100%",
     height: "auto",
@@ -71,6 +72,7 @@ export function BrowserSurface(props: {
 
   onCleanup(() => {
     disposed = true
+    props.onStopped?.(props.page)
     releaseSurface()
     const restore = () => {
       const target = props.restoreFocus()

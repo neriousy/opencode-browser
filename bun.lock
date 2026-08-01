@@ -18,7 +18,7 @@
         "@opentui/solid": "0.4.5",
         "@types/bun": "latest",
         "@types/node": "^24.0.0",
-        "opentui-browser": "0.3.1",
+        "opentui-browser": "0.3.2",
         "oxfmt": "0.41.0",
         "solid-js": "1.9.12",
         "typescript": "^5",
@@ -508,7 +508,7 @@
 
     "once": ["once@1.4.0", "", { "dependencies": { "wrappy": "1" } }, "sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w=="],
 
-    "opentui-browser": ["opentui-browser@0.3.1", "", { "dependencies": { "effect": "4.0.0-beta.101", "electron": "43.2.0" }, "peerDependencies": { "@opentui/core": "^0.4.5" } }, "sha512-eV5ZUceUd+ROXU6g5MB3KxPgS7eBi3ZJSEw3BEZ6IrGksua0DQsWv/9XnI+ux4x7OYoN3z8xW1c46NXd9bOTwA=="],
+    "opentui-browser": ["opentui-browser@0.3.2", "", { "dependencies": { "effect": "4.0.0-beta.101", "electron": "43.2.0" }, "peerDependencies": { "@opentui/core": "^0.4.5" } }, "sha512-f9EEh3uNX6b7aK9I04GUfqLHoyXQpqbk33Lae+2AnZStfjduyQ8ixayfhogsOmfelfAv6vqj8b9Hps5I00jAYw=="],
 
     "oxfmt": ["oxfmt@0.41.0", "", { "dependencies": { "tinypool": "2.1.0" }, "optionalDependencies": { "@oxfmt/binding-android-arm-eabi": "0.41.0", "@oxfmt/binding-android-arm64": "0.41.0", "@oxfmt/binding-darwin-arm64": "0.41.0", "@oxfmt/binding-darwin-x64": "0.41.0", "@oxfmt/binding-freebsd-x64": "0.41.0", "@oxfmt/binding-linux-arm-gnueabihf": "0.41.0", "@oxfmt/binding-linux-arm-musleabihf": "0.41.0", "@oxfmt/binding-linux-arm64-gnu": "0.41.0", "@oxfmt/binding-linux-arm64-musl": "0.41.0", "@oxfmt/binding-linux-ppc64-gnu": "0.41.0", "@oxfmt/binding-linux-riscv64-gnu": "0.41.0", "@oxfmt/binding-linux-riscv64-musl": "0.41.0", "@oxfmt/binding-linux-s390x-gnu": "0.41.0", "@oxfmt/binding-linux-x64-gnu": "0.41.0", "@oxfmt/binding-linux-x64-musl": "0.41.0", "@oxfmt/binding-openharmony-arm64": "0.41.0", "@oxfmt/binding-win32-arm64-msvc": "0.41.0", "@oxfmt/binding-win32-ia32-msvc": "0.41.0", "@oxfmt/binding-win32-x64-msvc": "0.41.0" }, "bin": { "oxfmt": "bin/oxfmt" } }, "sha512-sKLdJZdQ3bw6x9qKiT7+eID4MNEXlDHf5ZacfIircrq6Qwjk0L6t2/JQlZZrVHTXJawK3KaMuBoJnEJPcqCEdg=="],
 

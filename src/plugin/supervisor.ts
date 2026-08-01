@@ -350,12 +350,10 @@ export const layer = Layer.effect(
       )
 
     const stableControlHandlers: BrowserControlHandlers = {
-      show: () => invokeController("Browser show command", (controller) => controller.show()),
       open: (url) => invokeController("Browser open command", (controller) => controller.open(url)),
       newTab: (url) => invokeController("Browser new-tab command", (controller) => controller.newTab(url)),
       selectTab: (tabId) => invokeController("Browser select-tab command", (controller) => controller.selectTab(tabId)),
       closeTab: (tabId) => invokeController("Browser close-tab command", (controller) => controller.closeTab(tabId)),
-      hide: () => invokeController("Browser hide command", (controller) => controller.hide()),
       status: () => invokeController("Browser status command", (controller) => controller.status()),
     }
 

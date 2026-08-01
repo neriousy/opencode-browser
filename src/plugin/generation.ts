@@ -80,6 +80,10 @@ export function layer(input: {
       yield* Effect.addFinalizer(() => deactivate)
 
       const updateTab = (snapshot: ReturnType<BrowserSession["snapshot"]>) => {
+        if (snapshot.tabs.length === 0) {
+          tab.close()
+          return
+        }
         const selected = snapshot.tabs.find((item) => item.tabId === snapshot.selectedTabId)
         if (selected?.url) lastUrl = selected.url
         tab.setLoading(selected?.loading ?? false)

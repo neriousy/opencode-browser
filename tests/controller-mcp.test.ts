@@ -141,24 +141,26 @@ describe("browser controller MCP", () => {
       expect(instructions).toContain("For any ordinary single-destination request, use open")
       expect(instructions).toContain("Use new_tab only")
       expect(instructions).toContain("Do not use new_tab merely")
+      expect(instructions).toContain("in the background")
+      expect(instructions).toContain("never changes the active OpenCode workspace")
       expect(instructions).toContain("controller's new_tab and close_tab")
       expect(instructions).toContain("numeric pageId")
       expect(instructions).toContain("expectedUrl may be stale")
       const tools = (await client.listTools()).tools
       expect(tools.map((tool) => tool.name)).toEqual([
-        "show",
         "open",
         "new_tab",
         "list_tabs",
         "select_tab",
         "close_tab",
-        "hide",
         "status",
       ])
-      expect(tools.find((tool) => tool.name === "open")?.description).toContain("Default navigation tool")
+      expect(tools.find((tool) => tool.name === "open")?.description).toContain("Default background navigation tool")
       expect(tools.find((tool) => tool.name === "open")?.description).toContain("ordinary single-page requests")
+      expect(tools.find((tool) => tool.name === "open")?.description).toContain("background")
       expect(tools.find((tool) => tool.name === "new_tab")?.description).toContain("additional tracked browser tab")
       expect(tools.find((tool) => tool.name === "new_tab")?.description).toContain("otherwise use open")
+      expect(tools.find((tool) => tool.name === "select_tab")?.description).toContain("without showing")
       expect(tools.find((tool) => tool.name === "select_tab")?.inputSchema).toMatchObject({
         properties: { tabId: { type: "string" } },
         required: ["tabId"],

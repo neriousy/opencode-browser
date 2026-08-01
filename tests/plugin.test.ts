@@ -47,6 +47,7 @@ function fakePage(events?: string[], targetId = "target-1", initialUrl = "https:
 
 type DisconnectableFakeBrowser = SharedBrowser & {
   disconnect(error: Error): void
+  closePage(page: ReturnType<typeof fakePage>): void
 }
 
 function fakeContext(events: string[], options: Record<string, unknown> = {}) {
@@ -92,6 +93,12 @@ function fakeBrowser(
     },
     disconnect(error) {
       for (const listener of [...disconnectListeners]) listener(error)
+    },
+    closePage(page) {
+      const index = browserPages.indexOf(page)
+      if (index < 0) return
+      browserPages.splice(index, 1)
+      for (const listener of listeners) listener({ type: "closed", page })
     },
     async newPage(options) {
       pages.push(options ?? {})
@@ -1080,7 +1087,7 @@ describe("TUI plugin initialization", () => {
     expect(pages).toEqual([{ url: "https://example.com/start" }])
     expect(setup.slots).toHaveLength(1)
     expect(runtime.mcpNames).toEqual([CONTROL_MCP_NAME, DEVTOOLS_MCP_NAME])
-    expect(runtime.controller.show()).toMatchObject({ visible: true, targetId: "target-1" })
+    expect(await runtime.controller.show()).toMatchObject({ visible: true, targetId: "target-1" })
     expect(runtime.tab.snapshot()).toEqual({ open: true, active: true, loading: false })
     expect(events).toEqual([
       `mcp:assert:workspace-1:${CONTROL_MCP_NAME},${DEVTOOLS_MCP_NAME}`,
@@ -1103,6 +1110,23 @@ describe("TUI plugin initialization", () => {
       `mcp:remove:workspace-1:${CONTROL_MCP_NAME}`,
       `mcp:remove:workspace-1:${DEVTOOLS_MCP_NAME}`,
     ])
+  })
+
+  test("closes Host Chrome when an external lifecycle event removes the final page", async () => {
+    const events: string[] = []
+    const pages: BrowserPageOptions[] = []
+    const setup = fakeContext(events)
+    const runtime = await initializeBrowserPlugin(setup.context, dependencies(events, pages))
+
+    await runtime.controller.show()
+    expect(runtime.tab.snapshot()).toEqual({ open: true, active: true, loading: false })
+
+    ;(runtime.browser as DisconnectableFakeBrowser).closePage(runtime.page as ReturnType<typeof fakePage>)
+
+    expect(runtime.controller.status()).toMatchObject({ tabId: "", tabs: [] })
+    expect(runtime.tab.snapshot()).toEqual({ open: false, active: false, loading: false })
+
+    await runtime.dispose()
   })
 
   test("refuses fixed-name conflicts before launching Electron", async () => {

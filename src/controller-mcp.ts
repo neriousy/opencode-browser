@@ -16,15 +16,10 @@ import {
   type BrowserControlStatus,
 } from "./control.js"
 
-const SHOW_TOOL = {
-  name: "show",
-  description: "Show the selected browser page in OpenCode's integrated tab strip without creating a new page.",
-  inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
-} as const
 const OPEN_TOOL = {
   name: "open",
   description:
-    "Default navigation tool. Reuse the selected tracked browser tab, navigate it to an HTTP(S) URL, and show the Browser workspace. Use this for ordinary single-page requests such as open, visit, search, watch, or play.",
+    "Default background navigation tool. Reuse the selected tracked browser tab and navigate it to an HTTP(S) URL without changing the active OpenCode workspace. Use this for ordinary single-page requests such as open, visit, search, watch, or play.",
   inputSchema: {
     type: "object" as const,
     properties: { url: { type: "string", minLength: 1, maxLength: MAX_CONTROL_URL_LENGTH } },
@@ -36,7 +31,7 @@ const TAB_TOOL_DEFINITIONS = [
   {
     name: "new_tab",
     description:
-      "Create an additional tracked browser tab and select it. Use only when the user explicitly asks for a new, additional, or separate tab, or when the task must keep multiple pages open concurrently; otherwise use open. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
+      "Create and select an additional tracked browser tab in the background without changing the active OpenCode workspace. Use only when the user explicitly asks for a new, additional, or separate tab, or when the task must keep multiple pages open concurrently; otherwise use open. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -54,7 +49,8 @@ const TAB_TOOL_DEFINITIONS = [
   },
   {
     name: "select_tab",
-    description: "Select a tracked browser tab by its stable OpenCode Browser tab ID and show the Browser workspace.",
+    description:
+      "Select a tracked browser tab by its stable OpenCode Browser tab ID without showing the Browser workspace.",
     inputSchema: {
       type: "object" as const,
       properties: { tabId: { type: "string", minLength: 1, maxLength: MAX_CONTROL_TAB_ID_LENGTH } },
@@ -73,11 +69,6 @@ const TAB_TOOL_DEFINITIONS = [
     },
   },
 ] as const
-const HIDE_TOOL = {
-  name: "hide",
-  description: "Return to OpenCode without closing any browser page.",
-  inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
-} as const
 const STATUS_TOOL = {
   name: "status",
   description:
@@ -85,7 +76,7 @@ const STATUS_TOOL = {
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 
-export const CONTROL_TOOL_DEFINITIONS = [SHOW_TOOL, OPEN_TOOL, ...TAB_TOOL_DEFINITIONS, HIDE_TOOL, STATUS_TOOL] as const
+export const CONTROL_TOOL_DEFINITIONS = [OPEN_TOOL, ...TAB_TOOL_DEFINITIONS, STATUS_TOOL] as const
 
 export const ControllerOpenArguments = Schema.Struct({
   url: Schema.String.annotate({ message: "open requires a URL" })
@@ -159,7 +150,7 @@ export function createControllerMcpServer(endpoint: string, token: string) {
   const allowedTools = new Set<string>(CONTROL_TOOL_DEFINITIONS.map((tool) => tool.name))
 
   const server = new Server(
-    { name: "opencode-browser-controller", version: "0.4.2" },
+    { name: "opencode-browser-controller", version: "0.5.0" },
     {
       capabilities: { tools: {} },
       instructions: controllerInstructions(),
@@ -187,7 +178,7 @@ export function createControllerMcpServer(endpoint: string, token: string) {
 }
 
 function toolCommand(name: string, args: unknown): BrowserControlCommand {
-  if (name === "show" || name === "hide" || name === "status" || name === "list_tabs") return { command: name }
+  if (name === "status" || name === "list_tabs") return { command: name }
   if (name === "new_tab") {
     const input = decodeToolArguments(decodeNewTabArguments, args)
     if (input.url === undefined) return { command: name, requestId: input.requestId }
@@ -216,7 +207,7 @@ function decodeToolArguments<A>(decode: (input: unknown) => A, input: unknown): 
 }
 
 function controllerInstructions() {
-  return `These tools control the tracked browser tabs displayed in the OpenCode TUI Browser workspace. A selected tracked browser tab always exists. For any ordinary single-destination request, use open so the selected tab—including the initial welcome tab—is reused. Use new_tab only when the user explicitly requests another tab or the task must keep multiple pages open at the same time. Do not use new_tab merely because the destination differs from the selected page. ${devtoolsGuidance()}`
+  return `These tools control tracked browser tabs in the background. Background browser work never changes the active OpenCode workspace. The user explicitly reveals the Browser workspace with /browser or its tab strip. A selected tracked browser tab always exists. For any ordinary single-destination request, use open so the selected tab—including the initial welcome tab—is reused. Use new_tab only when the user explicitly requests another tab or the task must keep multiple pages open at the same time. Do not use new_tab merely because the destination differs from the selected page. ${devtoolsGuidance()}`
 }
 
 function devtoolsGuidance() {

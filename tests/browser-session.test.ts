@@ -122,12 +122,12 @@ describe("browser session", () => {
     session.dispose()
   })
 
-  test("selects an adjacent page after external closure and recreates a welcome page after the last target closes", async () => {
+  test("selects an adjacent page and leaves the session empty after the final target closes", async () => {
     const browser = new FakeBrowser()
     const first = await browser.newPage({ url: "https://first.test" })
     const session = createBrowserSession(browser, first, "https://welcome.test")
-    const second = await session.newTab("https://second.test")
-    const third = await session.newTab("https://third.test")
+    const second = await session.newTab({ url: "https://second.test" })
+    const third = await session.newTab({ url: "https://third.test" })
     const firstTabId = session.snapshot().tabs[0]!.tabId
 
     browser.destroy(third.page)
@@ -137,59 +137,37 @@ describe("browser session", () => {
     browser.destroy(first)
     await session.settle()
 
-    expect(session.snapshot().tabs).toHaveLength(1)
-    expect(session.snapshot().tabs[0]?.url).toBe("https://welcome.test")
-    expect(session.snapshot().selectedTabId).toBe(session.snapshot().tabs[0]?.tabId)
+    expect(session.snapshot()).toEqual({ tabs: [] })
+
+    const reopened = await session.newTab()
+    expect(reopened.page.url).toBe("https://welcome.test")
+    expect(session.snapshot().selectedTabId).toBe(reopened.tabId)
     session.dispose()
   })
 
-  test("gives an explicit new tab its own target and tombstones a late implicit replacement", async () => {
+  test("retries an explicit reopen after page creation fails without inventing a hidden replacement", async () => {
     const browser = new FakeBrowser()
     const first = await browser.newPage({ url: "https://first.test" })
     const session = createBrowserSession(browser, first, "https://welcome.test")
     const createPage = browser.newPage.bind(browser)
-    let releaseImplicit!: () => void
-    const implicitGate = new Promise<void>((resolve) => {
-      releaseImplicit = resolve
-    })
-    let releaseExplicit!: () => void
-    const explicitGate = new Promise<void>((resolve) => {
-      releaseExplicit = resolve
-    })
-    let replacementRequests = 0
+    let attempts = 0
     browser.newPage = async (options = {}) => {
-      replacementRequests += 1
-      await (replacementRequests === 1 ? implicitGate : explicitGate)
+      attempts += 1
+      if (attempts === 1) throw new Error("injected page creation failure")
       return createPage(options)
     }
-    const observed: ReturnType<typeof session.snapshot>[] = []
-    session.subscribe((snapshot) => observed.push(snapshot))
 
     browser.destroy(first)
-    const opened = session.newTab("https://explicit.test")
-
-    expect(replacementRequests).toBe(2)
-    releaseExplicit()
-    const explicit = await opened
-    releaseImplicit()
     await session.settle()
+    expect(session.snapshot()).toEqual({ tabs: [] })
 
-    expect(replacementRequests).toBe(2)
-    expect(session.snapshot()).toEqual({
-      selectedTabId: explicit.tabId,
-      tabs: [
-        {
-          tabId: explicit.tabId,
-          targetId: explicit.page.targetId,
-          title: "",
-          url: "https://explicit.test",
-          loading: false,
-        },
-      ],
-    })
-    expect(browser.pages.filter((page) => page.url === "https://welcome.test")).toHaveLength(1)
-    expect(browser.pages.find((page) => page.url === "https://welcome.test")?.closed).toBe(true)
-    expect(observed.flatMap((snapshot) => snapshot.tabs).some((tab) => tab.url === "https://welcome.test")).toBe(false)
+    await expect(session.newTab()).rejects.toThrow("injected page creation failure")
+    expect(session.snapshot()).toEqual({ tabs: [] })
+
+    const reopened = await session.newTab()
+    expect(attempts).toBe(2)
+    expect(reopened.page.url).toBe("https://welcome.test")
+    expect(session.snapshot().selectedTabId).toBe(reopened.tabId)
     session.dispose()
   })
 
@@ -197,8 +175,8 @@ describe("browser session", () => {
     const browser = new FakeBrowser()
     const first = await browser.newPage({ url: "https://first.test" })
     const session = createBrowserSession(browser, first, "https://welcome.test")
-    const second = await session.newTab("https://second.test")
-    const third = await session.newTab("https://third.test")
+    const second = await session.newTab({ url: "https://second.test" })
+    const third = await session.newTab({ url: "https://third.test" })
     const firstTabId = session.snapshot().tabs[0]!.tabId
 
     expect(session.select(firstTabId)).toBe(true)
@@ -208,6 +186,21 @@ describe("browser session", () => {
     expect(first.closed).toBe(true)
     expect(session.snapshot().tabs.map((tab) => tab.targetId)).toEqual([second.page.targetId, third.page.targetId])
 
+    session.dispose()
+  })
+
+  test("discards an uncommitted page from session state even when target close fails", async () => {
+    const browser = new FakeBrowser()
+    const page = await browser.newPage({ url: "https://stale.test" })
+    const session = createBrowserSession(browser, page, "https://welcome.test")
+    const tabId = session.snapshot().selectedTabId!
+    page.close = async () => {
+      throw new Error("injected target close failure")
+    }
+
+    expect(await session.closeTab(tabId, { discard: true })).toBe(true)
+    expect(session.snapshot()).toEqual({ tabs: [] })
+    await session.settle()
     session.dispose()
   })
 
@@ -260,8 +253,9 @@ describe("browser session", () => {
     await session.settle()
 
     expect(stateSettledBeforeDetachedCleanup).toBe(true)
-    expect(session.snapshot().tabs).toHaveLength(1)
-    expect(session.snapshot().tabs[0]?.url).toBe("https://welcome.test")
+    expect(session.snapshot()).toEqual({ tabs: [] })
+    const reopened = await session.newTab()
+    expect(reopened.page.url).toBe("https://welcome.test")
     session.dispose()
   })
 })

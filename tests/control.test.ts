@@ -34,9 +34,7 @@ describe("browser control server", () => {
   test("requires its bearer token and does not expose it in errors", async () => {
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
-        hide: () => status(),
+        open: () => status(),
         status,
       },
       { token: "secret-token" },
@@ -63,33 +61,25 @@ describe("browser control server", () => {
     }
   })
 
-  test("dispatches visibility, navigation, and tracked-tab lifecycle commands", async () => {
+  test("dispatches background navigation and tracked-tab lifecycle commands", async () => {
     const calls: string[] = []
     const server = await startBrowserControlServer(
       {
-        show() {
-          calls.push("show")
-          return status(true)
-        },
         open(url) {
           calls.push(`open:${url}`)
-          return { ...status(true), expectedUrl: url }
+          return { ...status(), expectedUrl: url }
         },
         newTab(url) {
           calls.push(`new_tab:${url ?? "default"}`)
-          return status(true)
+          return status()
         },
         selectTab(tabId) {
           calls.push(`select_tab:${tabId}`)
-          return status(true)
+          return status()
         },
         closeTab(tabId) {
           calls.push(`close_tab:${tabId ?? "selected"}`)
           return status(true)
-        },
-        hide() {
-          calls.push("hide")
-          return status()
         },
         status() {
           calls.push("status")
@@ -100,7 +90,6 @@ describe("browser control server", () => {
     )
 
     try {
-      expect((await callBrowserControl(server.endpoint, server.token, { command: "show" })).visible).toBe(true)
       expect(
         (
           await callBrowserControl(server.endpoint, server.token, {
@@ -118,13 +107,11 @@ describe("browser control server", () => {
       await callBrowserControl(server.endpoint, server.token, { command: "select_tab", tabId: "tab-2" })
       await callBrowserControl(server.endpoint, server.token, { command: "close_tab", tabId: "tab-2" })
       await callBrowserControl(server.endpoint, server.token, { command: "close_tab" })
-      expect((await callBrowserControl(server.endpoint, server.token, { command: "hide" })).visible).toBe(false)
       expect(await callBrowserControl(server.endpoint, server.token, { command: "status" })).toMatchObject({
         tabId: "tab-1",
         targetId: "target-1",
       })
       expect(calls).toEqual([
-        "show",
         "open:https://example.test",
         "new_tab:https://second.example.test",
         "new_tab:default",
@@ -132,7 +119,6 @@ describe("browser control server", () => {
         "select_tab:tab-2",
         "close_tab:tab-2",
         "close_tab:selected",
-        "hide",
         "status",
       ])
     } finally {
@@ -143,9 +129,7 @@ describe("browser control server", () => {
   test("bounds request bodies and URL arguments", async () => {
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
-        hide: () => status(),
+        open: () => status(),
         status,
       },
       { token: "secret-token", maxBodyBytes: 8 * 1024 },
@@ -196,6 +180,8 @@ describe("browser control server", () => {
       requestId: "new-1",
     })
     expect(parseBrowserControlCommand('{"command":"close_tab"}')).toEqual({ command: "close_tab" })
+    expect(() => parseBrowserControlCommand('{"command":"show"}')).toThrow("Unknown control command: show")
+    expect(() => parseBrowserControlCommand('{"command":"hide"}')).toThrow("Unknown control command: hide")
   })
 
   test("maps malformed command schema failures to stable HTTP errors", () => {
@@ -222,14 +208,12 @@ describe("browser control server", () => {
     })
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
+        open: () => status(),
         newTab() {
           calls += 1
           started?.()
           return pending
         },
-        hide: () => status(),
         status,
       },
       { token: "secret-token", requestTimeoutMs: 20 },
@@ -267,14 +251,12 @@ describe("browser control server", () => {
     let calls = 0
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
+        open: () => status(),
         newTab() {
           calls += 1
           const current = status(true)
           return { ...current, tabId: `tab-${generation}`, targetId: `target-${generation}` }
         },
-        hide: () => status(),
         status,
       },
       { token: "secret-token" },
@@ -352,9 +334,7 @@ describe("browser control server", () => {
   test("rejects unknown commands", async () => {
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
-        hide: () => status(),
+        open: () => status(),
         status,
       },
       { token: "secret-token" },
@@ -376,9 +356,7 @@ describe("browser control server", () => {
     let calls = 0
     const server = await startBrowserControlServer(
       {
-        show: () => status(true),
-        open: () => status(true),
-        hide: () => status(),
+        open: () => status(),
         status() {
           calls += 1
           return status()

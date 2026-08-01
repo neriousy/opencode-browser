@@ -1,5 +1,77 @@
 import { expect, test } from "bun:test"
-import { createBrowserPresentationTransitions, type BrowserPresentationView } from "../src/presentation.js"
+import {
+  createBrowserPresentationReadiness,
+  createBrowserPresentationTransitions,
+  type BrowserPresentationView,
+} from "../src/presentation.js"
+
+test("waits for the exact Browser Surface and invalidates it when unmounted", async () => {
+  const readiness = createBrowserPresentationReadiness()
+  const firstPage = {}
+  const replacementPage = {}
+  let firstReady = false
+  const waiting = readiness.wait(firstPage).then(() => {
+    firstReady = true
+  })
+
+  await Promise.resolve()
+  expect(firstReady).toBe(false)
+  readiness.started(replacementPage)
+  await Promise.resolve()
+  expect(firstReady).toBe(false)
+
+  readiness.started(firstPage)
+  await waiting
+  expect(firstReady).toBe(true)
+  await expect(readiness.wait(firstPage)).resolves.toBeUndefined()
+
+  readiness.unmounted(firstPage)
+  const afterUnmount = readiness.wait(firstPage)
+  const failure = new Error("Browser Surface failed")
+  readiness.failed(firstPage, failure)
+  await expect(afterUnmount).rejects.toBe(failure)
+})
+
+test("treats unmount as a fresh lifecycle after a failed Presentation", async () => {
+  const readiness = createBrowserPresentationReadiness()
+  const page = {}
+  const failure = new Error("Presentation failed")
+
+  readiness.failed(page, failure)
+  await expect(readiness.wait(page)).rejects.toBe(failure)
+  readiness.unmounted(page)
+
+  const remount = readiness.wait(page)
+  readiness.started(page)
+  await expect(remount).resolves.toBeUndefined()
+})
+
+test("bounds and cancels Browser Surface readiness waits", async () => {
+  const readiness = createBrowserPresentationReadiness(5)
+  await expect(readiness.wait({})).rejects.toThrow("did not become ready within 5ms")
+
+  const page = {}
+  const controller = new AbortController()
+  const cancelled = readiness.wait(page, controller.signal)
+  const reason = new Error("superseded")
+  controller.abort(reason)
+  await expect(cancelled).rejects.toBe(reason)
+
+  const next = readiness.wait(page)
+  readiness.started(page)
+  await expect(next).resolves.toBeUndefined()
+})
+
+test("lets cancellation win over the ready fast path", async () => {
+  const readiness = createBrowserPresentationReadiness()
+  const page = {}
+  readiness.started(page)
+  const controller = new AbortController()
+  const reason = new Error("stale foreground request")
+  controller.abort(reason)
+
+  await expect(readiness.wait(page, controller.signal)).rejects.toBe(reason)
+})
 
 test("closes a disposed presentation immediately and gates the next mount on that cleanup", async () => {
   const transitions = createBrowserPresentationTransitions()

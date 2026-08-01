@@ -281,9 +281,12 @@ async function runHostRuntimeSmoke(application: string) {
     const tab = probe.createBrowserTabState()
     const session = probe.createBrowserSession(browser, page, page.url)
     const initialTabId = session.snapshot().selectedTabId
-    const temporary = await session.newTab("https://temporary.example")
+    const temporary = await session.newTab({ url: "https://temporary.example" })
     if (session.snapshot().selectedTabId !== temporary.tabId || temporary.page.targetId === page.targetId) {
       throw new Error("Packed BrowserSession did not select a newly created page")
+    }
+    if (temporary.page.url !== "https://temporary.example") {
+      throw new Error("Packed BrowserSession did not forward the new page URL")
     }
     if (!(await session.closeTab(temporary.tabId)) || session.snapshot().selectedTabId !== initialTabId) {
       throw new Error("Packed BrowserSession did not reconcile a closed page")

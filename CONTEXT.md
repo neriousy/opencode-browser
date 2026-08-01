@@ -57,11 +57,14 @@ generation ID so stale disconnects and late work cannot mutate a newer generatio
 Browser Session owns explicit page lifecycle through Host Chrome and Browser Control. It observes pages created through
 the shared runtime API, but it does not implement popup adoption. New windows requested by page content are not a second
 tab-creation policy. Browser Control uses `open` for ordinary navigation and reserves `new_tab` for additional pages.
-Browser Control and Host Chrome new-tab actions are both append-only.
+Browser Control and Host Chrome new-tab actions are both append-only. Browser Control changes logical selection and
+page state in the background but never activates Host Chrome; `/browser`, the tab strip, and browser-mode keybindings
+are the explicit foreground boundary.
 
-Closing the final tracked page closes Host Chrome while Browser Session prepares a hidden replacement welcome page.
-Presentation code renders that internal page as **New tab** with an empty address and never displays its data URL in
-Host Chrome. Browser Control and DevTools may still report the underlying runtime URL.
+Closing the final tracked page closes Host Chrome and leaves Browser Session empty; it does not invent a hidden
+replacement target. The next explicit `/browser`, `open`, or `new_tab` operation creates the next page. A plain
+`/browser` creates the local welcome page on demand, renders it as **New tab** with an empty address, and can retry a
+failed page creation on the next invocation.
 
 ## Runtime And Presentation
 
@@ -74,6 +77,10 @@ agent but do not continuously send raw frames to Kitty. Presentation remains out
 ```text
 Electron offscreen paint → raw RGBA file → Kitty image → terminal placement
 ```
+
+Host Chrome foreground navigation waits for the exact selected Browser Surface to finish viewport reconciliation and
+attach its Presentation before sending `goto`. Browser Control navigation does not wait for Presentation because agent
+work remains offscreen and must not activate the Browser workspace.
 
 The fixed Electron main/GPU/network/profile/DevTools cost is therefore paid once per Browser Generation, page renderer
 cost scales with the number and complexity of Shared Browser Pages, and active Presentation cost scales with viewport
@@ -89,7 +96,8 @@ first-run package download, Chrome installer, browser cache, or system-Chrome di
 
 The two MCP roles stay separate:
 
-- `opencode-browser-control` owns tracked tab lifecycle, selection, visibility, and stable `tabId` policy.
+- `opencode-browser-control` owns background tracked-tab lifecycle, logical selection, and stable `tabId` policy. It
+  does not expose visibility mutations.
 - `opencode-browser-devtools` inspects and operates the same live pages through Chrome DevTools MCP.
 
 Use Browser Control for `new_tab` and `close_tab`; letting a DevTools client invent page lifecycle would bypass Browser

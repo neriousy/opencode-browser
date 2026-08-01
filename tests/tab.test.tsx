@@ -8,7 +8,12 @@ import { render } from "@opentui/solid"
 import type { BrowserRenderable, BrowserRenderableOptions } from "opentui-browser"
 import { Show, createSignal } from "solid-js"
 import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
-import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
+import {
+  createBrowserTabController,
+  createBrowserTabState,
+  type BrowserNavigationOptions,
+  type BrowserTabController,
+} from "../src/browser-tab.js"
 import { createBrowserPresentationTransitions } from "../src/presentation.js"
 import { BrowserSurface, createBrowserTabSlot } from "../src/tab.js"
 
@@ -102,8 +107,8 @@ function fakeSession(
       events.push(`cycle:${direction}`)
       return page
     },
-    newTab: async (url) => {
-      events.push(`new-tab:${url ?? "default"}`)
+    newTab: async (options) => {
+      events.push(`new-tab:${options?.url ?? "blank"}`)
       return { tabId: selectedTabId, page }
     },
     replaceTab: async (tabId, url) => {
@@ -135,6 +140,168 @@ function fakeSession(
       notify()
     },
   }
+}
+
+function mutableWorkspaceSession(initialPage: BrowserSessionPage, events: string[] = []) {
+  const listeners = new Set<(snapshot: ReturnType<BrowserSession["snapshot"]>) => void>()
+  const pages = new Map<string, BrowserSessionPage>([["tab-1", initialPage]])
+  const closedTabIds: string[] = []
+  let selectedTabId: string | undefined = "tab-1"
+  let nextPage = 1
+  let nextCreationGate: { readonly entered: () => void; readonly wait: Promise<void> } | undefined
+
+  const snapshot = (): ReturnType<BrowserSession["snapshot"]> => ({
+    tabs: [...pages].map(([tabId, page]) => ({
+      tabId,
+      targetId: page.targetId,
+      title: page.title,
+      url: page.url,
+      loading: page.loading,
+    })),
+    ...(selectedTabId ? { selectedTabId } : {}),
+  })
+  const notify = () => {
+    const next = snapshot()
+    for (const listener of listeners) listener(next)
+  }
+  const session: BrowserSession = {
+    snapshot,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    selectedPage: () => (selectedTabId ? pages.get(selectedTabId) : undefined),
+    page: (tabId) => pages.get(tabId),
+    select(tabId) {
+      if (!pages.has(tabId)) return false
+      selectedTabId = tabId
+      notify()
+      return true
+    },
+    cycle(direction) {
+      const tabIds = [...pages.keys()]
+      if (tabIds.length === 0) return
+      const currentIndex = selectedTabId ? tabIds.indexOf(selectedTabId) : -1
+      selectedTabId = tabIds[(currentIndex < 0 ? 0 : currentIndex + direction + tabIds.length) % tabIds.length]
+      notify()
+      return selectedTabId ? pages.get(selectedTabId) : undefined
+    },
+    async newTab(options) {
+      const gate = nextCreationGate
+      nextCreationGate = undefined
+      gate?.entered()
+      await gate?.wait
+      nextPage += 1
+      const tabId = `tab-${nextPage}`
+      const page = Object.assign(fakePage(events), {
+        targetId: `target-${nextPage}`,
+        title: `Page ${nextPage}`,
+        url: options?.url ?? "about:blank",
+      })
+      pages.set(tabId, page)
+      selectedTabId = tabId
+      notify()
+      return { tabId, page }
+    },
+    async replaceTab() {
+      throw new Error("not used")
+    },
+    async closeTab(tabId = selectedTabId) {
+      if (!tabId || !pages.has(tabId)) return false
+      pages.delete(tabId)
+      closedTabIds.push(tabId)
+      if (selectedTabId === tabId) selectedTabId = [...pages.keys()].at(-1)
+      notify()
+      return true
+    },
+    async settle() {},
+    dispose() {},
+  }
+
+  return {
+    session,
+    closedTabIds,
+    selectedTabId: () => selectedTabId,
+    deferNextCreation() {
+      let markEntered = () => {}
+      let release = () => {}
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve
+      })
+      const wait = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      nextCreationGate = { entered: markEntered, wait }
+      return { entered, release }
+    },
+  }
+}
+
+function abortGatedController(controller: BrowserTabController) {
+  let markEntered = () => {}
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve
+  })
+  const gate =
+    (options: BrowserNavigationOptions = {}) =>
+    async (page: BrowserSessionPage) => {
+      await options.beforeNavigate?.(page)
+      markEntered()
+      const signal = options.signal
+      if (!signal) return
+      await new Promise<void>((_resolve, reject) => {
+        const rejectAborted = () => reject(signal.reason ?? new Error("navigation aborted"))
+        if (signal.aborted) {
+          rejectAborted()
+          return
+        }
+        signal.addEventListener("abort", rejectAborted, { once: true })
+      })
+    }
+  return {
+    entered,
+    controller: {
+      ...controller,
+      open: (url: string, options?: BrowserNavigationOptions) =>
+        controller.open(url, { ...options, beforeNavigate: gate(options) }),
+      newTab: (url?: string, options?: BrowserNavigationOptions) =>
+        controller.newTab(url, { ...options, beforeNavigate: gate(options) }),
+    } satisfies BrowserTabController,
+  }
+}
+
+function workspaceTestContext(renderer: Context["renderer"], layers: Array<() => unknown>): Context {
+  const color = RGBA.fromValues(220, 220, 220, 255)
+  return {
+    renderer,
+    theme: {
+      border: { default: color },
+      text: {
+        default: color,
+        subdued: color,
+        action: { primary: { default: color, focused: color } },
+        feedback: { warning: { default: color }, error: { default: color } },
+      },
+      background: { default: color, surface: { offset: color } },
+    },
+    keymap: {
+      layer(layer: () => unknown) {
+        layers.push(layer)
+      },
+      mode: { push: () => () => {} },
+    },
+    ui: {
+      dialog: {
+        clear() {},
+        async prompt() {
+          return undefined
+        },
+      },
+      toast: { show() {} },
+      router: { current: () => ({ type: "session", sessionID: "session-1" }) },
+      tabs: { enabled: () => true, list: () => [], focus: () => true },
+    },
+  } as unknown as Context
 }
 
 test("v2 app slot integrates live Electron pages into the OpenCode tab strip", async () => {
@@ -236,7 +403,23 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     expect(surfaceRenders).toBe(0)
     expect(layers).toHaveLength(2)
 
-    tab.show()
+    await controller.open("https://background.example")
+    await setup.flush()
+    expect(tab.snapshot()).toMatchObject({ open: true, active: false })
+    expect(surfaceRenders).toBe(0)
+    expect(browserEvents).toContain("goto:https://background.example/")
+
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly id?: string
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    expect(globalLayer.commands.map((item) => item.slash?.name).filter(Boolean)).toEqual(["browser", "browser-new"])
+    const browserCommand = globalLayer.commands.find((item) => item.slash?.name === "browser")
+    expect(browserCommand).toBeDefined()
+    await browserCommand?.run()
     await setup.flush()
     const active = setup.captureCharFrame()
     expect(active).toContain("Agent session")
@@ -303,15 +486,18 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     expect(browserLayer.commands.some((item) => item.bind?.includes("super+l"))).toBe(true)
     expect(browserLayer.commands.some((item) => item.bind?.includes("super+t"))).toBe(true)
     expect(browserLayer.commands.some((item) => item.bind === "super+w")).toBe(true)
+    const browserNewCommand = globalLayer.commands.find((item) => item.slash?.name === "browser-new")
+    expect(browserNewCommand).toBeDefined()
+    await browserNewCommand?.run("https://keyboard.example")
+    expect(browserEvents).toContain("new-tab:blank")
+    expect(browserEvents).toContain("goto:https://keyboard.example/")
     await runBinding("ctrl+t")
     await runBinding("ctrl+w")
     await runBinding("ctrl+tab")
     await runBinding("ctrl+shift+tab")
     await runBinding("ctrl+r")
     expect(browserEvents).toContain("new-tab:https://example.com")
-    expect(browserEvents).toContain("close-tab:selected")
-    expect(browserEvents).toContain("cycle:1")
-    expect(browserEvents).toContain("cycle:-1")
+    expect(browserEvents).toContain("close-tab:tab-1")
     expect(browserEvents).toContain("reload")
     expect(surfaceRenders).toBe(2)
     expect(pushes).toBe(2)
@@ -399,6 +585,382 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     tab.close()
     await setup.flush()
     expect(setup.captureCharFrame()).not.toContain("OpenCode Docs")
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("Ctrl-W aborts a gated foreground navigation and closes its captured existing tab", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const events: string[] = []
+  const sessionState = mutableWorkspaceSession(fakePage(events), events)
+  const gated = abortGatedController(createBrowserTabController(tab, sessionState.session, "https://example.com"))
+  const layers: Array<() => unknown> = []
+  const context = workspaceTestContext(setup.renderer, layers)
+
+  try {
+    const slot = createBrowserTabSlot(context, sessionState.session, tab, gated.controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Existing page</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const browserCommand = globalLayer.commands.find((item) => item.slash?.name === "browser")
+    if (!browserCommand) throw new Error("Missing /browser command")
+
+    const opening = Promise.resolve(browserCommand.run("https://after.example"))
+    await gated.entered
+    expect(tab.snapshot().active).toBe(true)
+
+    const browserLayer = layers[1]?.() as {
+      readonly commands: ReadonlyArray<{ readonly bind?: string; readonly run: () => unknown }>
+    }
+    const close = browserLayer.commands.find((item) => item.bind === "ctrl+w")
+    if (!close) throw new Error("Missing Ctrl-W browser command")
+    await close.run()
+    await opening
+
+    expect(events.filter((event) => event.startsWith("goto:"))).toEqual([])
+    expect(sessionState.closedTabIds).toEqual(["tab-1"])
+    expect(sessionState.session.snapshot().tabs).toEqual([])
+    expect(tab.snapshot()).toEqual({ open: false, active: false, loading: false })
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("Ctrl-W does not close the previous tab after abort cleanup discards a gated new tab", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const events: string[] = []
+  const sessionState = mutableWorkspaceSession(fakePage(events), events)
+  const gated = abortGatedController(createBrowserTabController(tab, sessionState.session, "https://example.com"))
+  const layers: Array<() => unknown> = []
+  const context = workspaceTestContext(setup.renderer, layers)
+
+  try {
+    const slot = createBrowserTabSlot(context, sessionState.session, tab, gated.controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Created page</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const newBrowserTab = globalLayer.commands.find((item) => item.slash?.name === "browser-new")
+    if (!newBrowserTab) throw new Error("Missing /browser-new command")
+
+    const opening = Promise.resolve(newBrowserTab.run("https://created.example"))
+    await gated.entered
+    expect(sessionState.selectedTabId()).toBe("tab-2")
+
+    const browserLayer = layers[1]?.() as {
+      readonly commands: ReadonlyArray<{ readonly bind?: string; readonly run: () => unknown }>
+    }
+    const close = browserLayer.commands.find((item) => item.bind === "ctrl+w")
+    if (!close) throw new Error("Missing Ctrl-W browser command")
+    await close.run()
+    await opening
+
+    expect(events.filter((event) => event.startsWith("goto:"))).toEqual([])
+    expect(sessionState.closedTabIds).toEqual(["tab-2"])
+    expect(sessionState.selectedTabId()).toBe("tab-1")
+    expect(sessionState.session.page("tab-1")).toBeDefined()
+    expect(tab.snapshot()).toEqual({ open: true, active: true, loading: false })
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("Ctrl-Tab promptly cancels a gated navigation before switching browser tabs", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const events: string[] = []
+  const sessionState = mutableWorkspaceSession(fakePage(events), events)
+  await sessionState.session.newTab({ url: "https://second.example" })
+  const gated = abortGatedController(createBrowserTabController(tab, sessionState.session, "https://example.com"))
+  const layers: Array<() => unknown> = []
+  const context = workspaceTestContext(setup.renderer, layers)
+
+  try {
+    const slot = createBrowserTabSlot(context, sessionState.session, tab, gated.controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Switchable page</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const browserCommand = globalLayer.commands.find((item) => item.slash?.name === "browser")
+    if (!browserCommand) throw new Error("Missing /browser command")
+
+    const opening = Promise.resolve(browserCommand.run("https://gated.example"))
+    await gated.entered
+    const browserLayer = layers[1]?.() as {
+      readonly commands: ReadonlyArray<{ readonly bind?: string; readonly run: () => unknown }>
+    }
+    const next = browserLayer.commands.find((item) => item.bind === "ctrl+tab")
+    if (!next) throw new Error("Missing Ctrl-Tab browser command")
+
+    let settled = false
+    const switching = Promise.resolve(next.run()).then(() => {
+      settled = true
+    })
+    await Bun.sleep(10)
+    const settledPromptly = settled
+    if (!settled) tab.hide()
+    await Promise.all([opening, switching])
+
+    expect(settledPromptly).toBe(true)
+    expect(sessionState.selectedTabId()).toBe("tab-1")
+    expect(events.filter((event) => event.startsWith("goto:"))).toEqual([])
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("clicking another browser tab promptly cancels a gated navigation", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const events: string[] = []
+  const sessionState = mutableWorkspaceSession(fakePage(events), events)
+  await sessionState.session.newTab({ url: "https://second.example" })
+  const gated = abortGatedController(createBrowserTabController(tab, sessionState.session, "https://example.com"))
+  const layers: Array<() => unknown> = []
+  const context = workspaceTestContext(setup.renderer, layers)
+
+  try {
+    const slot = createBrowserTabSlot(context, sessionState.session, tab, gated.controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Clickable page</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const browserCommand = globalLayer.commands.find((item) => item.slash?.name === "browser")
+    if (!browserCommand) throw new Error("Missing /browser command")
+
+    const opening = Promise.resolve(browserCommand.run("https://gated.example"))
+    await gated.entered
+    await setup.flush()
+    const firstTab = setup.renderer.root.findDescendantById("opencode-browser-tab-tab-1")
+    if (!firstTab) throw new Error("Missing first browser tab")
+    await setup.mockMouse.click(firstTab.x + 1, firstTab.y)
+    await Bun.sleep(10)
+    const selectedPromptly = sessionState.selectedTabId() === "tab-1"
+    if (!selectedPromptly) tab.hide()
+    await opening
+
+    expect(selectedPromptly).toBe(true)
+    expect(sessionState.selectedTabId()).toBe("tab-1")
+    expect(events.filter((event) => event.startsWith("goto:"))).toEqual([])
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("a later hide intent prevents delayed foreground new-tab creation from reopening Browser", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const events: string[] = []
+  const sessionState = mutableWorkspaceSession(fakePage(events), events)
+  const controller = createBrowserTabController(tab, sessionState.session, "https://example.com")
+  await controller.show()
+  const creation = sessionState.deferNextCreation()
+  const layers: Array<() => unknown> = []
+  const context = workspaceTestContext(setup.renderer, layers)
+
+  try {
+    const slot = createBrowserTabSlot(context, sessionState.session, tab, controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Browser page</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const newBrowserTab = globalLayer.commands.find((item) => item.slash?.name === "browser-new")
+    if (!newBrowserTab) throw new Error("Missing /browser-new command")
+
+    const opening = Promise.resolve(newBrowserTab.run("https://delayed.example"))
+    await creation.entered
+    const browserLayer = layers[1]?.() as {
+      readonly commands: ReadonlyArray<{ readonly bind?: string; readonly run: () => unknown }>
+    }
+    const hide = browserLayer.commands.find((item) => item.bind === "ctrl+shift+b")
+    if (!hide) throw new Error("Missing Return to OpenCode command")
+    await hide.run()
+    expect(tab.snapshot().active).toBe(false)
+
+    creation.release()
+    await opening
+
+    expect(sessionState.closedTabIds).toEqual(["tab-2"])
+    expect(sessionState.selectedTabId()).toBe("tab-1")
+    expect(tab.snapshot()).toEqual({ open: true, active: false, loading: false })
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("plain /browser retries an explicit page creation after the final tab is gone", async () => {
+  const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
+  const tab = createBrowserTabState()
+  const page = fakePage()
+  const listeners = new Set<(snapshot: ReturnType<BrowserSession["snapshot"]>) => void>()
+  let selected: { readonly tabId: string; readonly page: BrowserSessionPage } | undefined
+  let attempts = 0
+  const snapshot = (): ReturnType<BrowserSession["snapshot"]> => ({
+    tabs: selected
+      ? [
+          {
+            tabId: selected.tabId,
+            targetId: selected.page.targetId,
+            title: selected.page.title,
+            url: selected.page.url,
+            loading: selected.page.loading,
+          },
+        ]
+      : [],
+    ...(selected ? { selectedTabId: selected.tabId } : {}),
+  })
+  const notify = () => {
+    const next = snapshot()
+    for (const listener of listeners) listener(next)
+  }
+  const session: BrowserSession = {
+    snapshot,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    selectedPage: () => selected?.page,
+    page: (tabId) => (selected?.tabId === tabId ? selected.page : undefined),
+    select: (tabId) => selected?.tabId === tabId,
+    cycle: () => selected?.page,
+    async newTab() {
+      attempts += 1
+      if (attempts === 1) throw new Error("injected reopen failure")
+      selected = { tabId: "reopened-tab", page }
+      notify()
+      return selected
+    },
+    async replaceTab() {
+      throw new Error("not used")
+    },
+    async closeTab() {
+      return false
+    },
+    async settle() {},
+    dispose() {},
+  }
+  const controller = createBrowserTabController(tab, session, page.url)
+  const layers: Array<() => unknown> = []
+  const toasts: string[] = []
+  const color = RGBA.fromValues(220, 220, 220, 255)
+  const context = {
+    renderer: setup.renderer,
+    theme: {
+      border: { default: color },
+      text: {
+        default: color,
+        subdued: color,
+        action: { primary: { default: color, focused: color } },
+        feedback: { warning: { default: color }, error: { default: color } },
+      },
+      background: { default: color, surface: { offset: color } },
+    },
+    keymap: {
+      layer(layer: () => unknown) {
+        layers.push(layer)
+      },
+      mode: { push: () => () => {} },
+    },
+    ui: {
+      dialog: {
+        clear() {},
+        async prompt() {
+          return undefined
+        },
+      },
+      toast: {
+        show(input: { message: string }) {
+          toasts.push(input.message)
+        },
+      },
+      router: { current: () => ({ type: "session", sessionID: "session-1" }) },
+      tabs: { enabled: () => true, list: () => [], focus: () => true },
+    },
+  } as unknown as Context
+
+  try {
+    const slot = createBrowserTabSlot(context, session, tab, controller, {
+      renderSurface: () => (
+        <box width="100%" height="100%">
+          <text>Reopened browser</text>
+        </box>
+      ),
+    })
+    await render(() => slot({}), setup.renderer)
+    await setup.flush()
+    const globalLayer = layers[0]?.() as {
+      readonly commands: ReadonlyArray<{
+        readonly slash?: { readonly name: string }
+        readonly run: (input?: string) => unknown
+      }>
+    }
+    const browserCommand = globalLayer.commands.find((item) => item.slash?.name === "browser")
+    if (!browserCommand) throw new Error("Missing /browser command")
+
+    await browserCommand.run()
+    expect(attempts).toBe(1)
+    expect(tab.snapshot()).toEqual({ open: false, active: false, loading: false })
+    expect(toasts).toEqual(["injected reopen failure"])
+
+    await browserCommand.run()
+    await setup.flush()
+    expect(attempts).toBe(2)
+    expect(tab.snapshot()).toEqual({ open: true, active: true, loading: false })
+    expect(setup.captureCharFrame()).toContain("Reopened browser")
   } finally {
     setup.renderer.destroy()
   }
@@ -494,6 +1056,7 @@ test("the delayed browser surface preserves address focus without writing tab lo
     expect(addressInput?.focused).toBe(true)
     expect(loadingWrites).toEqual([])
     expect(renderableOptions?.title).toBeUndefined()
+    expect(renderableOptions?.showLoadingIndicator).toBe(true)
     expect(renderableOptions?.border).toEqual(["left", "right", "bottom"])
     expect(renderableOptions?.onKeyDown).toBeUndefined()
     expect(renderableOptions?.onPaste).toBeUndefined()

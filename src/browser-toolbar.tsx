@@ -9,6 +9,7 @@ export function BrowserToolbar(props: {
   readonly context: Context
   readonly state: () => Pick<BrowserSessionPage, "url" | "loading">
   readonly controller: BrowserTabController
+  readonly navigate: BrowserTabController["open"]
   readonly focusBrowserSurface: () => void
   readonly registerAddressInput: (input: InputRenderable) => () => void
 }) {
@@ -34,7 +35,7 @@ export function BrowserToolbar(props: {
   const submit = async (value: string) => {
     const generation = ++submissionGeneration
     try {
-      const status = await props.controller.open(value)
+      const status = await props.navigate(value)
       if (generation !== submissionGeneration || input?.isDestroyed) return
       setAddress(browserAddressValue(status.currentUrl))
       input?.blur()
