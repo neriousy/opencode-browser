@@ -5,7 +5,6 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { onMount } from "solid-js"
 import { createBrowserSession } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
-import { createBrowserRoute } from "../src/route.js"
 import { createBrowserTabSlot } from "../src/tab.js"
 
 export const runtimeIdentity = {
@@ -18,10 +17,4 @@ export const runtimeIdentity = {
 
 export const createResolvedTheme = () => resolveThemeDocument(DEFAULT_THEME, "dark")
 
-export {
-  createBrowserRoute,
-  createBrowserSession,
-  createBrowserTabController,
-  createBrowserTabSlot,
-  createBrowserTabState,
-}
+export { createBrowserSession, createBrowserTabController, createBrowserTabSlot, createBrowserTabState }

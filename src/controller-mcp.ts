@@ -3,19 +3,13 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import { Schema } from "effect"
 import { realpathSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import {
-  CONTROLLER_MCP_MODE_MULTI_TAB,
-  CONTROLLER_MCP_MODE_SINGLE_PAGE,
-  CONTROL_ENDPOINT_ENV,
-  CONTROL_MCP_MODE_ENV,
-  CONTROL_TOKEN_ENV,
-  type ControllerMcpMode,
-} from "./constants.js"
+import { CONTROL_ENDPOINT_ENV, CONTROL_TOKEN_ENV } from "./constants.js"
+import { MAX_CONTROL_TAB_ID_LENGTH } from "./control/protocol.js"
 import {
   MAX_CONTROL_REQUEST_ID_LENGTH,
-  MAX_CONTROL_TARGET_ID_LENGTH,
   MAX_CONTROL_URL_LENGTH,
   callBrowserControl,
   type BrowserControlCommand,
@@ -24,12 +18,12 @@ import {
 
 const SHOW_TOOL = {
   name: "show",
-  description: "Show the selected Chromium page in OpenCode's integrated tab strip without creating a new page.",
+  description: "Show the selected browser page in OpenCode's integrated tab strip without creating a new page.",
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 const OPEN_TOOL = {
   name: "open",
-  description: "Navigate the selected Chromium tab to an HTTP(S) URL and show the OpenCode Browser workspace.",
+  description: "Navigate the selected browser tab to an HTTP(S) URL and show the OpenCode Browser workspace.",
   inputSchema: {
     type: "object" as const,
     properties: { url: { type: "string", minLength: 1, maxLength: MAX_CONTROL_URL_LENGTH } },
@@ -37,11 +31,11 @@ const OPEN_TOOL = {
     additionalProperties: false,
   },
 } as const
-const MULTI_TAB_TOOL_DEFINITIONS = [
+const TAB_TOOL_DEFINITIONS = [
   {
     name: "new_tab",
     description:
-      "Create and select a tracked Chromium tab. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
+      "Create and select a tracked browser tab. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -54,64 +48,103 @@ const MULTI_TAB_TOOL_DEFINITIONS = [
   },
   {
     name: "list_tabs",
-    description: "List every tracked Chromium tab and identify the tab selected in the TUI.",
+    description: "List every tracked browser tab and identify the tab selected in the TUI.",
     inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
   },
   {
     name: "select_tab",
-    description: "Select a tracked Chromium tab by its stable CDP target ID and show the Browser workspace.",
+    description: "Select a tracked browser tab by its stable OpenCode Browser tab ID and show the Browser workspace.",
     inputSchema: {
       type: "object" as const,
-      properties: { targetId: { type: "string", minLength: 1, maxLength: MAX_CONTROL_TARGET_ID_LENGTH } },
-      required: ["targetId"],
+      properties: { tabId: { type: "string", minLength: 1, maxLength: MAX_CONTROL_TAB_ID_LENGTH } },
+      required: ["tabId"],
       additionalProperties: false,
     },
   },
   {
     name: "close_tab",
-    description: "Close a tracked Chromium tab by its stable target ID.",
+    description: "Close a tracked browser tab by its stable OpenCode Browser tab ID.",
     inputSchema: {
       type: "object" as const,
-      properties: { targetId: { type: "string", minLength: 1, maxLength: MAX_CONTROL_TARGET_ID_LENGTH } },
-      required: ["targetId"],
+      properties: { tabId: { type: "string", minLength: 1, maxLength: MAX_CONTROL_TAB_ID_LENGTH } },
+      required: ["tabId"],
       additionalProperties: false,
     },
   },
 ] as const
 const HIDE_TOOL = {
   name: "hide",
-  description: "Return to OpenCode without closing any Chromium page.",
+  description: "Return to OpenCode without closing any browser page.",
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 const STATUS_TOOL = {
   name: "status",
   description:
-    "Report browser visibility, live current URL, last controller-requested URL, and CDP target identity. The CDP targetId is not the Chrome DevTools MCP numeric pageId.",
+    "Report browser visibility, live current URL, last controller-requested URL, stable logical tab identity, and current CDP target identity. Neither tabId nor targetId is the Chrome DevTools MCP numeric pageId.",
   inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
 } as const
 
-export const SINGLE_PAGE_CONTROL_TOOL_DEFINITIONS = [SHOW_TOOL, OPEN_TOOL, HIDE_TOOL, STATUS_TOOL] as const
-export const CONTROL_TOOL_DEFINITIONS = [
-  SHOW_TOOL,
-  OPEN_TOOL,
-  ...MULTI_TAB_TOOL_DEFINITIONS,
-  HIDE_TOOL,
-  STATUS_TOOL,
-] as const
+export const CONTROL_TOOL_DEFINITIONS = [SHOW_TOOL, OPEN_TOOL, ...TAB_TOOL_DEFINITIONS, HIDE_TOOL, STATUS_TOOL] as const
+
+export const ControllerOpenArguments = Schema.Struct({
+  url: Schema.String.annotate({ message: "open requires a URL" })
+    .check(
+      Schema.isNonEmpty({ message: "open requires a URL" }),
+      Schema.isMaxLength(MAX_CONTROL_URL_LENGTH, { message: "Browser URL is too long" }),
+    )
+    .annotateKey({ messageMissingKey: "open requires a URL" }),
+}).annotate({ message: "open requires a URL" })
+export type ControllerOpenArguments = typeof ControllerOpenArguments.Type
+
+export const ControllerNewTabArguments = Schema.Struct({
+  requestId: Schema.String.annotate({ message: "new_tab requires requestId" })
+    .check(
+      Schema.isNonEmpty({ message: "new_tab requires requestId" }),
+      Schema.isMaxLength(MAX_CONTROL_REQUEST_ID_LENGTH, { message: "new_tab requestId is too long" }),
+    )
+    .annotateKey({ messageMissingKey: "new_tab requires requestId" }),
+  url: Schema.optionalKey(
+    Schema.String.annotate({ message: "new_tab url must be a string" }).check(
+      Schema.isNonEmpty({ message: "new_tab url must be a string" }),
+      Schema.isMaxLength(MAX_CONTROL_URL_LENGTH, { message: "Browser URL is too long" }),
+    ),
+  ),
+}).annotate({ message: "new_tab requires requestId" })
+export type ControllerNewTabArguments = typeof ControllerNewTabArguments.Type
+
+export const ControllerSelectTabArguments = Schema.Struct({
+  tabId: Schema.String.annotate({ message: "select_tab requires tabId" })
+    .check(
+      Schema.isNonEmpty({ message: "select_tab requires tabId" }),
+      Schema.isMaxLength(MAX_CONTROL_TAB_ID_LENGTH, { message: "select_tab tabId is too long" }),
+    )
+    .annotateKey({ messageMissingKey: "select_tab requires tabId" }),
+}).annotate({ message: "select_tab requires tabId" })
+export type ControllerSelectTabArguments = typeof ControllerSelectTabArguments.Type
+
+export const ControllerCloseTabArguments = Schema.Struct({
+  tabId: Schema.String.annotate({ message: "close_tab tabId must be a string" })
+    .check(
+      Schema.isNonEmpty({ message: "close_tab tabId must be a string" }),
+      Schema.isMaxLength(MAX_CONTROL_TAB_ID_LENGTH, { message: "close_tab tabId is too long" }),
+    )
+    .annotateKey({ messageMissingKey: "close_tab requires tabId" }),
+}).annotate({ message: "close_tab requires tabId" })
+export type ControllerCloseTabArguments = typeof ControllerCloseTabArguments.Type
+
+const decodeOpenArguments = Schema.decodeUnknownSync(ControllerOpenArguments)
+const decodeNewTabArguments = Schema.decodeUnknownSync(ControllerNewTabArguments)
+const decodeSelectTabArguments = Schema.decodeUnknownSync(ControllerSelectTabArguments)
+const decodeCloseTabArguments = Schema.decodeUnknownSync(ControllerCloseTabArguments)
 
 export type ControllerCall = (command: BrowserControlCommand) => BrowserControlStatus | Promise<BrowserControlStatus>
 
-export async function executeControllerTool(
-  name: string,
-  args: unknown,
-  call: ControllerCall,
-  mode: ControllerMcpMode = CONTROLLER_MCP_MODE_MULTI_TAB,
-) {
+export async function executeControllerTool(name: string, args: unknown, call: ControllerCall) {
   const command = toolCommand(name, args)
   const status = await call(command)
   const result = {
     ...status,
-    chromeDevtoolsMcp: devtoolsGuidance(mode),
+    chromeDevtoolsMcp: devtoolsGuidance(),
   }
   return {
     content: [{ type: "text" as const, text: JSON.stringify(result) }],
@@ -119,34 +152,29 @@ export async function executeControllerTool(
   }
 }
 
-export function createControllerMcpServer(
-  endpoint: string,
-  token: string,
-  mode: ControllerMcpMode = CONTROLLER_MCP_MODE_SINGLE_PAGE,
-) {
+export function createControllerMcpServer(endpoint: string, token: string) {
   assertControlEndpoint(endpoint)
   if (!token) throw new Error(`${CONTROL_TOKEN_ENV} is required`)
-  const tools = mode === CONTROLLER_MCP_MODE_MULTI_TAB ? CONTROL_TOOL_DEFINITIONS : SINGLE_PAGE_CONTROL_TOOL_DEFINITIONS
-  const allowedTools = new Set<string>(tools.map((tool) => tool.name))
+  const allowedTools = new Set<string>(CONTROL_TOOL_DEFINITIONS.map((tool) => tool.name))
 
   const server = new Server(
-    { name: "opencode-browser-controller", version: "0.3.0" },
+    { name: "opencode-browser-controller", version: "0.4.0" },
     {
       capabilities: { tools: {} },
-      instructions: controllerInstructions(mode),
+      instructions: controllerInstructions(),
     },
   )
   const call = (command: BrowserControlCommand) => callBrowserControl(endpoint, token, command)
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...tools],
+    tools: [...CONTROL_TOOL_DEFINITIONS],
   }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       if (!allowedTools.has(request.params.name)) {
-        throw new Error(`${request.params.name} is unavailable in the ${mode} controller`)
+        throw new Error(`Unknown browser controller tool: ${request.params.name}`)
       }
-      return await executeControllerTool(request.params.name, request.params.arguments, call, mode)
+      return await executeControllerTool(request.params.name, request.params.arguments, call)
     } catch (error) {
       return {
         isError: true,
@@ -160,54 +188,38 @@ export function createControllerMcpServer(
 function toolCommand(name: string, args: unknown): BrowserControlCommand {
   if (name === "show" || name === "hide" || name === "status" || name === "list_tabs") return { command: name }
   if (name === "new_tab") {
-    if (!isRecord(args) || typeof args.requestId !== "string" || args.requestId.length === 0) {
-      throw new Error("new_tab requires requestId")
-    }
-    if (args.requestId.length > MAX_CONTROL_REQUEST_ID_LENGTH) throw new Error("new_tab requestId is too long")
-    if (args.url === undefined) return { command: name, requestId: args.requestId }
-    if (typeof args.url !== "string" || args.url.length === 0) throw new Error("new_tab url must be a string")
-    return { command: name, requestId: args.requestId, url: args.url }
+    const input = decodeToolArguments(decodeNewTabArguments, args)
+    if (input.url === undefined) return { command: name, requestId: input.requestId }
+    return { command: name, requestId: input.requestId, url: input.url }
   }
   if (name === "select_tab") {
-    if (!isRecord(args) || typeof args.targetId !== "string" || args.targetId.length === 0) {
-      throw new Error("select_tab requires targetId")
-    }
-    return { command: name, targetId: args.targetId }
+    const input = decodeToolArguments(decodeSelectTabArguments, args)
+    return { command: name, tabId: input.tabId }
   }
   if (name === "close_tab") {
-    if (!isRecord(args) || args.targetId === undefined) throw new Error("close_tab requires targetId")
-    if (typeof args.targetId !== "string" || args.targetId.length === 0)
-      throw new Error("close_tab targetId must be a string")
-    return { command: name, targetId: args.targetId }
+    const input = decodeToolArguments(decodeCloseTabArguments, args)
+    return { command: name, tabId: input.tabId }
   }
   if (name !== "open") throw new Error(`Unknown browser controller tool: ${name}`)
-  if (!isRecord(args) || typeof args.url !== "string" || args.url.length === 0) {
-    throw new Error("open requires a URL")
+  const input = decodeToolArguments(decodeOpenArguments, args)
+  return { command: "open", url: input.url }
+}
+
+function decodeToolArguments<A>(decode: (input: unknown) => A, input: unknown): A {
+  try {
+    return decode(input)
+  } catch (error) {
+    if (!Schema.isSchemaError(error)) throw error
+    throw new Error(error.message.split("\n", 1)[0], { cause: error })
   }
-  return { command: "open", url: args.url }
 }
 
-function controllerInstructions(mode: ControllerMcpMode) {
-  if (mode === CONTROLLER_MCP_MODE_SINGLE_PAGE) {
-    return `These tools control one shared Chromium page displayed in the OpenCode TUI Browser. ${devtoolsGuidance(mode)}`
-  }
-  return `These tools control the tracked Chromium tabs displayed in the OpenCode TUI Browser workspace. ${devtoolsGuidance(mode)}`
+function controllerInstructions() {
+  return `These tools control the tracked browser tabs displayed in the OpenCode TUI Browser workspace. ${devtoolsGuidance()}`
 }
 
-function devtoolsGuidance(mode: ControllerMcpMode) {
-  const lifecycle =
-    mode === CONTROLLER_MCP_MODE_MULTI_TAB
-      ? " Use this controller's new_tab and close_tab tools for page lifecycle."
-      : " Do not create or close the shared page with Chrome DevTools MCP."
-  return `Call Chrome DevTools MCP list_pages and match by URL/title, then pass its numeric pageId. Do not pass a targetId as pageId. URL/title matching is ambiguous when pages share both values; there is no deterministic targetId-to-pageId conversion.${lifecycle} expectedUrl may be stale after Chrome DevTools navigation.`
-}
-
-export function parseControllerMcpMode(value: string | undefined): ControllerMcpMode {
-  if (value === undefined || value === CONTROLLER_MCP_MODE_SINGLE_PAGE) return CONTROLLER_MCP_MODE_SINGLE_PAGE
-  if (value === CONTROLLER_MCP_MODE_MULTI_TAB) return CONTROLLER_MCP_MODE_MULTI_TAB
-  throw new Error(
-    `${CONTROL_MCP_MODE_ENV} must be ${CONTROLLER_MCP_MODE_SINGLE_PAGE} or ${CONTROLLER_MCP_MODE_MULTI_TAB}`,
-  )
+function devtoolsGuidance() {
+  return "Call Chrome DevTools MCP list_pages and match by URL/title, then pass its numeric pageId. Do not pass this controller's tabId or targetId as pageId. tabId is the stable OpenCode Browser identity used by select_tab and close_tab; targetId is current CDP metadata and can change when a failed page is recovered. URL/title matching is ambiguous when pages share both values; there is no deterministic targetId-to-pageId conversion. Use this controller's new_tab and close_tab tools for page lifecycle. expectedUrl may be stale after Chrome DevTools navigation."
 }
 
 function assertControlEndpoint(endpoint: string) {
@@ -217,17 +229,13 @@ function assertControlEndpoint(endpoint: string) {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 async function main() {
   const endpoint = process.env[CONTROL_ENDPOINT_ENV]
   const token = process.env[CONTROL_TOKEN_ENV]
   if (!endpoint) throw new Error(`${CONTROL_ENDPOINT_ENV} is required`)
   if (!token) throw new Error(`${CONTROL_TOKEN_ENV} is required`)
 
-  const server = createControllerMcpServer(endpoint, token, parseControllerMcpMode(process.env[CONTROL_MCP_MODE_ENV]))
+  const server = createControllerMcpServer(endpoint, token)
   const transport = new StdioServerTransport(process.stdin, process.stdout, {
     maxBufferSize: 1024 * 1024,
   })

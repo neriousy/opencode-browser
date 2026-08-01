@@ -21,9 +21,9 @@ export type BrowserTabController = {
   show: () => BrowserControlStatus
   open: (url: string) => Promise<BrowserControlStatus>
   newTab: (url?: string) => Promise<BrowserControlStatus>
-  recoverTab: (targetId: string) => Promise<BrowserControlStatus>
-  selectTab: (targetId: string) => BrowserControlStatus
-  closeTab: (targetId?: string) => Promise<BrowserControlStatus>
+  recoverTab: (tabId: string) => Promise<BrowserControlStatus>
+  selectTab: (tabId: string) => BrowserControlStatus
+  closeTab: (tabId?: string) => Promise<BrowserControlStatus>
   cycleTab: (direction: 1 | -1) => BrowserControlStatus
   back: () => Promise<BrowserControlStatus>
   forward: () => Promise<BrowserControlStatus>
@@ -70,37 +70,41 @@ export function createBrowserTabController(
   initialUrl: string,
 ): BrowserTabController {
   const expectedUrls = new Map<string, string>()
-  for (const item of session.snapshot().tabs) expectedUrls.set(item.targetId, item.url || initialUrl)
+  for (const item of session.snapshot().tabs) expectedUrls.set(item.tabId, item.url || initialUrl)
 
   const status = (): BrowserControlStatus => {
-    const selected = session.selectedPage()
     const snapshot = session.snapshot()
-    const currentTargets = new Set(snapshot.tabs.map((item) => item.targetId))
-    for (const targetId of expectedUrls.keys()) {
-      if (!currentTargets.has(targetId)) expectedUrls.delete(targetId)
+    const selectedTabId = snapshot.selectedTabId
+    const selected = selectedTabId ? session.page(selectedTabId) : undefined
+    const currentTabIds = new Set(snapshot.tabs.map((item) => item.tabId))
+    for (const tabId of expectedUrls.keys()) {
+      if (!currentTabIds.has(tabId)) expectedUrls.delete(tabId)
     }
     for (const item of snapshot.tabs) {
-      if (!expectedUrls.has(item.targetId)) expectedUrls.set(item.targetId, item.url || initialUrl)
+      if (!expectedUrls.has(item.tabId)) expectedUrls.set(item.tabId, item.url || initialUrl)
     }
     const currentUrl = selected?.url || initialUrl
     return {
       visible: tab.snapshot().active,
-      pageTargetId: selected?.targetId ?? "",
+      tabId: selectedTabId ?? "",
+      targetId: selected?.targetId ?? "",
       currentUrl,
-      expectedUrl: selected ? (expectedUrls.get(selected.targetId) ?? currentUrl) : initialUrl,
+      expectedUrl: selectedTabId ? (expectedUrls.get(selectedTabId) ?? currentUrl) : initialUrl,
       tabs: snapshot.tabs.map((item) => ({
+        tabId: item.tabId,
         targetId: item.targetId,
         title: item.title,
         url: item.url,
         loading: item.loading,
-        selected: item.targetId === snapshot.selectedTargetId,
+        selected: item.tabId === selectedTabId,
       })),
     }
   }
-  const selectedPage = () => {
-    const page = session.selectedPage()
-    if (!page) throw new Error("No browser tab is selected")
-    return page
+  const selectedTab = () => {
+    const tabId = session.snapshot().selectedTabId
+    const page = tabId ? session.page(tabId) : undefined
+    if (!tabId || !page) throw new Error("No browser tab is selected")
+    return { tabId, page }
   }
 
   return {
@@ -116,15 +120,17 @@ export function createBrowserTabController(
       if (!page) {
         try {
           const created = await session.newTab(normalized)
-          expectedUrls.set(created.targetId, normalized)
-          tab.setLoading(created.loading)
+          expectedUrls.set(created.tabId, normalized)
+          tab.setLoading(created.page.loading)
           return status()
         } catch (error) {
           tab.setLoading(false)
           throw error
         }
       }
-      expectedUrls.set(page.targetId, normalized)
+      const tabId = session.snapshot().selectedTabId
+      if (!tabId) throw new Error("No browser tab is selected")
+      expectedUrls.set(tabId, normalized)
       try {
         await page.goto(normalized)
         return status()
@@ -136,34 +142,33 @@ export function createBrowserTabController(
     async newTab(url) {
       const normalized = url === undefined ? initialUrl : normalizeBrowserUrl(url, ["http:", "https:"])
       tab.show()
-      const page = await session.newTab(normalized)
-      expectedUrls.set(page.targetId, normalized)
+      const created = await session.newTab(normalized)
+      expectedUrls.set(created.tabId, normalized)
       return status()
     },
-    async recoverTab(targetId) {
-      const failed = session.page(targetId)
-      if (!failed) throw new Error(`Browser tab not found: ${targetId}`)
-      const replacementUrl = expectedUrls.get(targetId) ?? failed.url ?? initialUrl
+    async recoverTab(tabId) {
+      const failed = session.page(tabId)
+      if (!failed) throw new Error(`Browser tab not found: ${tabId}`)
+      const replacementUrl = expectedUrls.get(tabId) ?? failed.url ?? initialUrl
       tab.show()
       tab.setLoading(true)
       try {
-        const replacement = await session.replaceTab(targetId, replacementUrl)
-        expectedUrls.delete(targetId)
-        expectedUrls.set(replacement.targetId, replacementUrl)
-        tab.setLoading(replacement.loading)
+        const replacement = await session.replaceTab(tabId, replacementUrl)
+        expectedUrls.set(tabId, replacementUrl)
+        tab.setLoading(replacement.page.loading)
         return status()
       } catch (error) {
         tab.setLoading(false)
         throw error
       }
     },
-    selectTab(targetId) {
-      if (!session.select(targetId)) throw new Error(`Browser tab not found: ${targetId}`)
+    selectTab(tabId) {
+      if (!session.select(tabId)) throw new Error(`Browser tab not found: ${tabId}`)
       tab.show()
       return status()
     },
-    async closeTab(targetId) {
-      if (!(await session.closeTab(targetId))) throw new Error(`Browser tab not found: ${targetId ?? "selected"}`)
+    async closeTab(tabId) {
+      if (!(await session.closeTab(tabId))) throw new Error(`Browser tab not found: ${tabId ?? "selected"}`)
       await session.settle()
       return status()
     },
@@ -173,23 +178,23 @@ export function createBrowserTabController(
       return status()
     },
     async back() {
-      const page = selectedPage()
+      const { tabId, page } = selectedTab()
       await page.goBack()
-      expectedUrls.set(page.targetId, page.url)
+      expectedUrls.set(tabId, page.url)
       return status()
     },
     async forward() {
-      const page = selectedPage()
+      const { tabId, page } = selectedTab()
       await page.goForward()
-      expectedUrls.set(page.targetId, page.url)
+      expectedUrls.set(tabId, page.url)
       return status()
     },
     async reload() {
-      await selectedPage().reload()
+      await selectedTab().page.reload()
       return status()
     },
     async stop() {
-      await selectedPage().stop()
+      await selectedTab().page.stop()
       return status()
     },
     hide() {

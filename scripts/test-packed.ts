@@ -7,18 +7,22 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const temporary = await mkdtemp(join(tmpdir(), "opencode-browser-packed-"))
+const sourceManifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+  dependencies?: Record<string, string>
+}
 const tuiHostExternals = [
   "@opencode-ai/client",
   "@opencode-ai/plugin",
   "@opencode-ai/plugin/tui",
   "@opencode-ai/plugin/tui/context",
-  "@opencode-ai/plugin/v1/tui",
   "@opencode-ai/sdk",
   "@opencode-ai/theme",
   "@opencode-ai/theme/tui",
   "@opentui/core",
   "@opentui/keymap",
   "@opentui/solid",
+  "electron",
+  "effect",
   "solid-js",
 ] as const
 
@@ -28,9 +32,16 @@ try {
     encoding: "utf8",
   })
   if (packed.status !== 0) throw new Error(packed.stderr || packed.stdout || "npm pack failed")
-  const packResult = JSON.parse(packed.stdout) as Array<{ filename?: string }>
+  const packResult = JSON.parse(packed.stdout) as Array<{
+    filename?: string
+    files?: Array<{ path?: string }>
+  }>
   const filename = packResult[0]?.filename
   if (!filename) throw new Error("npm pack did not report a tarball")
+  const packedPaths = new Set(packResult[0]?.files?.flatMap((file) => (file.path ? [file.path] : [])) ?? [])
+  for (const required of ["dist/tui.js", "dist/sidecar.js", "dist/sidecar.js.map", "dist/controller-mcp.js"]) {
+    if (!packedPaths.has(required)) throw new Error(`Packed package is missing ${required}`)
+  }
 
   const application = join(temporary, "application")
   await mkdir(application)
@@ -50,11 +61,10 @@ try {
       },
     }),
   )
-  run("bun", ["install"], application)
+  run("bun", ["install", "--ignore-scripts"], application)
 
-  const manifest = JSON.parse(
-    await readFile(join(application, "node_modules", "@neriousy", "opencode-browser", "package.json"), "utf8"),
-  ) as {
+  const installed = join(application, "node_modules", "@neriousy", "opencode-browser")
+  const manifest = JSON.parse(await readFile(join(installed, "package.json"), "utf8")) as {
     name?: string
     bin?: Record<string, string>
     exports?: Record<string, unknown>
@@ -68,10 +78,34 @@ try {
     throw new Error("Packed package must export only ./tui")
   }
   if (manifest.dependencies?.["opentui-browser"]) throw new Error("Packed package retained a local browser dependency")
+  for (const dependency of ["electron", "chrome-devtools-mcp"] as const) {
+    if (manifest.dependencies?.[dependency] !== sourceManifest.dependencies?.[dependency]) {
+      throw new Error(`Packed ${dependency} dependency does not match the source manifest`)
+    }
+  }
 
+  const tuiEntry = join(installed, "dist", "tui.js")
+  const sidecarEntry = join(installed, "dist", "sidecar.js")
+  const tuiSource = await readFile(tuiEntry, "utf8")
+  const sidecarSource = await readFile(sidecarEntry, "utf8")
+  if (!tuiSource.includes("sidecar.js")) {
+    throw new Error("Packed TUI bundle does not resolve its Electron sidecar beside dist/tui.js")
+  }
+  if (!tuiSource.includes('"electron"') && !tuiSource.includes("'electron'")) {
+    throw new Error("Packed TUI bundle did not retain Electron as an external dependency")
+  }
+  if (!sidecarSource.includes('"electron"') && !sidecarSource.includes("'electron'")) {
+    throw new Error("Packed Electron sidecar does not load the Electron runtime")
+  }
+
+  run("node", ["--check", join(installed, "dist", "controller-mcp.js")], application)
+  run("node", ["--check", sidecarEntry], application)
   run(
     "node",
-    ["--check", join(application, "node_modules", "@neriousy", "opencode-browser", "dist", "controller-mcp.js")],
+    [
+      "--check",
+      join(application, "node_modules", "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js"),
+    ],
     application,
   )
 
@@ -92,7 +126,7 @@ try {
     "bun",
     [
       "--eval",
-      'const mod = await import("@neriousy/opencode-browser/tui"); if (mod.default?.id !== "opencode-browser" || typeof mod.default?.setup !== "function" || typeof mod.default?.tui !== "function") throw new Error("invalid dual-contract TUI module"); let rootFailed = false; try { await import("@neriousy/opencode-browser") } catch { rootFailed = true } if (!rootFailed) throw new Error("package root must not be exported")',
+      'const mod = await import("@neriousy/opencode-browser/tui"); if (mod.default?.id !== "opencode-browser" || typeof mod.default?.setup !== "function" || "tui" in mod.default) throw new Error("invalid V2 TUI module"); let rootFailed = false; try { await import("@neriousy/opencode-browser") } catch { rootFailed = true } if (!rootFailed) throw new Error("package root must not be exported")',
     ],
     application,
   )
@@ -104,9 +138,7 @@ try {
 
 async function runHostRuntimeSmoke(application: string) {
   const repository = process.env.OPENCODE_REPO ? resolve(process.env.OPENCODE_REPO) : resolve(root, "../opencode")
-  const v2Host = join(repository, "packages", "tui")
-  const legacyHost = join(repository, "packages", "opencode")
-  const host = (await Bun.file(join(v2Host, "package.json")).exists()) ? v2Host : legacyHost
+  const host = join(repository, "packages", "tui")
   const hostManifest = Bun.file(join(host, "package.json"))
   if (!(await hostManifest.exists())) {
     throw new Error(`OpenCode host checkout not found at ${repository}; set OPENCODE_REPO or use sibling ../opencode`)
@@ -139,7 +171,7 @@ async function runHostRuntimeSmoke(application: string) {
     import { runtimeModules as keymapRuntimeModules } from "@opentui/keymap/runtime-modules"
     import { ensureRuntimePluginSupport } from "@opentui/solid/runtime-plugin-support/configure"
     import { render, useTerminalDimensions } from "@opentui/solid"
-    import { createRoot, onMount } from "solid-js"
+    import { onMount } from "solid-js"
 
     ensureRuntimePluginSupport({ additional: keymapRuntimeModules })
 
@@ -147,7 +179,7 @@ async function runHostRuntimeSmoke(application: string) {
     if (
       plugin.default?.id !== "opencode-browser" ||
       typeof plugin.default?.setup !== "function" ||
-      typeof plugin.default?.tui !== "function"
+      "tui" in plugin.default
     ) {
       throw new Error("OpenCode runtime could not import the packed TUI plugin")
     }
@@ -169,43 +201,21 @@ async function runHostRuntimeSmoke(application: string) {
       throw new Error("Plugin could not resolve the v2 OpenCode theme SDK")
     }
 
-    const setup = await createTestRenderer({ width: 80, height: 24 })
-    let pushes = 0
-    let pops = 0
-    const api = {
-      renderer: setup.renderer,
-      theme: {
-        current: {
-          borderSubtle: "#666666",
-          borderActive: "#ffffff",
-          primary: "#00ffff",
-        },
-      },
-      mode: {
-        push(mode) {
-          if (mode !== "opencode-browser") throw new Error("Unexpected browser mode")
-          pushes += 1
-          return () => {
-            pops += 1
-          }
-        },
-      },
-      ui: {
-        toast() {},
-      },
-    }
     const lifecycleListeners = new Set()
     const pages = []
     let nextPage = 1
-    const createPage = (url, title, openerTargetId) => {
+    const createPage = (url, title) => {
       const stateListeners = new Set()
       const page = {
         targetId: "page-" + nextPage++,
         title,
         url,
         loading: false,
-        openerTargetId,
         closed: false,
+        presentation: {
+          async start() {},
+          async stop() {},
+        },
         onStateChange(listener) {
           stateListeners.add(listener)
           listener({
@@ -213,12 +223,9 @@ async function runHostRuntimeSmoke(application: string) {
             title: this.title,
             url: this.url,
             loading: this.loading,
-            ...(this.openerTargetId === undefined ? {} : { openerTargetId: this.openerTargetId }),
           })
           return () => stateListeners.delete(listener)
         },
-        async startScreencast() {},
-        async stopScreencast() {},
         async setViewport() {},
         async goto(url) {
           this.url = url
@@ -228,10 +235,8 @@ async function runHostRuntimeSmoke(application: string) {
               title: this.title,
               url: this.url,
               loading: this.loading,
-              ...(this.openerTargetId === undefined ? {} : { openerTargetId: this.openerTargetId }),
             })
           }
-          return { frameId: "frame" }
         },
         async reload() {},
         async goBack() {
@@ -269,31 +274,15 @@ async function runHostRuntimeSmoke(application: string) {
         return () => lifecycleListeners.delete(listener)
       },
     }
-    const route = probe.createBrowserRoute(api, page)
-    let view
-    let dispose
-    createRoot((rootDispose) => {
-      dispose = rootDispose
-      view = route()
-    })
-    await Promise.resolve()
-    if (!(view instanceof BaseRenderable)) {
-      throw new Error("Browser route did not create a host-compatible renderable")
-    }
-    if (pushes !== 1) throw new Error("Browser route onMount did not run in the host Solid owner")
-    dispose()
-    await Promise.resolve()
-    if (pops !== 1) throw new Error("Browser route onCleanup did not run in the host Solid owner")
-    setup.renderer.destroy()
-
     const slotSetup = await createTestRenderer({ width: 80, height: 24 })
     const tab = probe.createBrowserTabState()
     const session = probe.createBrowserSession(browser, page, page.url)
-    const temporaryPage = await session.newTab("https://temporary.example")
-    if (session.snapshot().selectedTargetId !== temporaryPage.targetId) {
+    const initialTabId = session.snapshot().selectedTabId
+    const temporary = await session.newTab("https://temporary.example")
+    if (session.snapshot().selectedTabId !== temporary.tabId || temporary.page.targetId === page.targetId) {
       throw new Error("Packed BrowserSession did not select a newly created page")
     }
-    if (!(await session.closeTab(temporaryPage.targetId)) || session.snapshot().selectedTargetId !== page.targetId) {
+    if (!(await session.closeTab(temporary.tabId)) || session.snapshot().selectedTabId !== initialTabId) {
       throw new Error("Packed BrowserSession did not reconcile a closed page")
     }
     const controller = probe.createBrowserTabController(tab, session, page.url)

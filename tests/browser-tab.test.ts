@@ -1,36 +1,37 @@
 import { describe, expect, test } from "bun:test"
-import type { ChromiumNavigationResult } from "opentui-browser"
 import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
+
+const TAB_ID = "browser-tab-1"
 
 function singlePageSession(page: BrowserSessionPage, events: string[] = []): BrowserSession {
   return {
     snapshot: () => ({
       tabs: [
         {
+          tabId: TAB_ID,
           targetId: page.targetId,
           title: page.title,
           url: page.url,
           loading: page.loading,
-          ...(page.openerTargetId === undefined ? {} : { openerTargetId: page.openerTargetId }),
         },
       ],
-      selectedTargetId: page.targetId,
+      selectedTabId: TAB_ID,
     }),
     subscribe: () => () => {},
     selectedPage: () => page,
-    page: (targetId) => (targetId === page.targetId ? page : undefined),
-    select: (targetId) => targetId === page.targetId,
+    page: (tabId) => (tabId === TAB_ID ? page : undefined),
+    select: (tabId) => tabId === TAB_ID,
     cycle: (direction) => {
       events.push(`cycle:${direction}`)
       return page
     },
-    newTab: async () => page,
-    replaceTab: async (targetId, url) => {
-      events.push(`replace:${targetId}:${url ?? "current"}`)
-      return page
+    newTab: async () => ({ tabId: TAB_ID, page }),
+    replaceTab: async (tabId, url) => {
+      events.push(`replace:${tabId}:${url ?? "current"}`)
+      return { tabId, page }
     },
-    closeTab: async (targetId) => targetId === undefined || targetId === page.targetId,
+    closeTab: async (tabId) => tabId === undefined || tabId === TAB_ID,
     async settle() {},
     dispose() {},
   }
@@ -38,17 +39,21 @@ function singlePageSession(page: BrowserSessionPage, events: string[] = []): Bro
 
 function controlledPage(input: {
   getUrl: () => string
-  goto: (url: string) => Promise<ChromiumNavigationResult>
+  goto: (url: string) => Promise<void>
   events?: string[]
 }): BrowserSessionPage {
   return {
-    targetId: "cdp-target-1",
+    targetId: "electron-target-1",
     title: "Browser",
     get url() {
       return input.getUrl()
     },
     loading: false,
     closed: false,
+    presentation: {
+      async start() {},
+      async stop() {},
+    },
     onStateChange(listener) {
       listener({
         targetId: this.targetId,
@@ -73,8 +78,6 @@ function controlledPage(input: {
     async stop() {
       input.events?.push("stop")
     },
-    async startScreencast() {},
-    async stopScreencast() {},
     async setViewport() {},
     async dispatchKeyEvent() {},
     async insertText() {},
@@ -95,7 +98,6 @@ function setup() {
         async goto(url) {
           urls.push(url)
           pageUrl = url
-          return {}
         },
       }),
     ),
@@ -117,7 +119,7 @@ describe("v2 browser tab controller", () => {
     const snapshots: Array<{ open: boolean; active: boolean; loading: boolean }> = []
     const unsubscribe = result.tab.subscribe((snapshot) => snapshots.push(snapshot))
 
-    expect(result.controller.show()).toMatchObject({ visible: true, pageTargetId: "cdp-target-1" })
+    expect(result.controller.show()).toMatchObject({ visible: true, tabId: TAB_ID, targetId: "electron-target-1" })
     expect(result.tab.snapshot()).toEqual({ open: true, active: true, loading: false })
 
     expect(result.controller.hide()).toMatchObject({ visible: false })
@@ -151,7 +153,6 @@ describe("v2 browser tab controller", () => {
             await new Promise<void>((resolve) => {
               release = resolve
             })
-            return {}
           },
         }),
       ),
@@ -211,7 +212,7 @@ describe("v2 browser tab controller", () => {
     const events: string[] = []
     const page = controlledPage({
       getUrl: () => "https://example.test",
-      goto: async () => ({}),
+      async goto() {},
       events,
     })
     const controller = createBrowserTabController(tab, singlePageSession(page, events), page.url)
@@ -225,7 +226,7 @@ describe("v2 browser tab controller", () => {
     controller.cycleTab(-1)
 
     expect(events).toEqual(["back", "forward", "reload", "stop", "cycle:1", "cycle:-1"])
-    expect(controller.status()).toMatchObject({ visible: true, pageTargetId: page.targetId })
+    expect(controller.status()).toMatchObject({ visible: true, tabId: TAB_ID, targetId: page.targetId })
   })
 
   test("recovers a failed presentation by replacing the poisoned target at its expected URL", async () => {
@@ -233,13 +234,13 @@ describe("v2 browser tab controller", () => {
     const events: string[] = []
     const page = controlledPage({
       getUrl: () => "https://partially-loaded.example",
-      goto: async () => ({}),
+      async goto() {},
     })
     const controller = createBrowserTabController(tab, singlePageSession(page, events), "https://initial.example")
 
     await controller.open("https://expected.example")
-    await expect(controller.recoverTab(page.targetId)).resolves.toMatchObject({ visible: true })
+    await expect(controller.recoverTab(TAB_ID)).resolves.toMatchObject({ visible: true, tabId: TAB_ID })
 
-    expect(events).toContain(`replace:${page.targetId}:https://expected.example/`)
+    expect(events).toContain(`replace:${TAB_ID}:https://expected.example/`)
   })
 })

@@ -1,7 +1,20 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { ChromiumBrowser } from "opentui-browser"
+import { Schema } from "effect"
+import { ElectronBrowser, type ElectronPage } from "opentui-browser"
 import { createServer } from "node:http"
+import { createRequire } from "node:module"
+
+const require = createRequire(import.meta.url)
+const devtoolsMcpEntry = require.resolve("chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js")
+
+const McpTextContent = Schema.Struct({
+  type: Schema.Literal("text"),
+  text: Schema.String,
+})
+const McpContent = Schema.Array(Schema.Unknown)
+const decodeMcpContent = Schema.decodeUnknownSync(McpContent)
+const isMcpTextContent = Schema.is(McpTextContent)
 
 const marker = `opencode-browser-mcp-${crypto.randomUUID()}`
 const server = createServer((_request, response) => {
@@ -20,16 +33,16 @@ const address = server.address()
 if (!address || typeof address === "string") throw new Error("Smoke server did not bind a TCP port")
 const pageUrl = `http://127.0.0.1:${address.port}/shared-page`
 
-const browser = await ChromiumBrowser.launch()
+const browser = await ElectronBrowser.launch()
 let client: Client | undefined
 
 try {
   const page = await browser.newPage({ url: pageUrl })
+  await waitForPage(page, pageUrl)
   const transport = new StdioClientTransport({
-    command: "npx",
+    command: process.env.OPENCODE_BROWSER_NODE_COMMAND ?? "node",
     args: [
-      "-y",
-      "chrome-devtools-mcp@1.6.0",
+      devtoolsMcpEntry,
       `--wsEndpoint=${browser.webSocketEndpoint}`,
       "--experimentalPageIdRouting",
       "--no-usage-statistics",
@@ -42,7 +55,7 @@ try {
     stderr += String(chunk)
   })
 
-  client = new Client({ name: "opencode-browser-smoke", version: "0.2.0" })
+  client = new Client({ name: "opencode-browser-smoke", version: "0.4.0" })
   await client.connect(transport)
 
   const listedTools = await client.listTools()
@@ -87,12 +100,39 @@ try {
   await new Promise<void>((resolve) => server.close(() => resolve()))
 }
 
-function textContent(content: unknown) {
-  if (!Array.isArray(content)) return ""
-  return content
-    .filter((item): item is { type: "text"; text: string } => {
-      return !!item && typeof item === "object" && item.type === "text" && typeof item.text === "string"
+function waitForPage(page: ElectronPage, expectedUrl: string, timeoutMs = 10_000): Promise<void> {
+  if (page.url === expectedUrl && !page.loading) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let unsubscribe = () => {}
+    const finish = (operation: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      unsubscribe()
+      operation()
+    }
+    const timer = setTimeout(
+      () =>
+        finish(() => reject(new Error(`Electron page did not finish loading ${expectedUrl} within ${timeoutMs}ms`))),
+      timeoutMs,
+    )
+    unsubscribe = page.onStateChange((state) => {
+      if (state.url === expectedUrl && !state.loading) finish(resolve)
     })
+    if (settled) unsubscribe()
+  })
+}
+
+function textContent(content: unknown) {
+  let items: ReadonlyArray<unknown>
+  try {
+    items = decodeMcpContent(content)
+  } catch {
+    return ""
+  }
+  return items
+    .filter(isMcpTextContent)
     .map((item) => item.text)
     .join("\n")
 }

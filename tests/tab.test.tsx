@@ -9,7 +9,7 @@ import type { BrowserRenderable, BrowserRenderableOptions } from "opentui-browse
 import { Show, createSignal } from "solid-js"
 import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
-import { createBrowserViewTransitions } from "../src/route.js"
+import { createBrowserPresentationTransitions } from "../src/presentation.js"
 import { BrowserSurface, createBrowserTabSlot } from "../src/tab.js"
 
 function fakePage(events: string[] = []): BrowserSessionPage {
@@ -19,6 +19,10 @@ function fakePage(events: string[] = []): BrowserSessionPage {
     url: "https://example.com",
     loading: false,
     closed: false,
+    presentation: {
+      async start() {},
+      async stop() {},
+    },
     onStateChange(listener) {
       listener({
         targetId: "target-1",
@@ -28,12 +32,9 @@ function fakePage(events: string[] = []): BrowserSessionPage {
       })
       return () => {}
     },
-    async startScreencast() {},
-    async stopScreencast() {},
     async setViewport() {},
     async goto(url) {
       events.push(`goto:${url}`)
-      return {}
     },
     async reload() {
       events.push("reload")
@@ -62,18 +63,21 @@ function fakeSession(
 ): BrowserSession & {
   updatePage(update: Partial<Pick<BrowserSessionPage, "title" | "url" | "loading">>): void
   addPage(nextPage: BrowserSessionPage): void
+  replacePage(tabId: string, nextPage: BrowserSessionPage): void
 } {
   const listeners = new Set<(snapshot: ReturnType<BrowserSession["snapshot"]>) => void>()
   const pages: BrowserSessionPage[] = [page]
-  let selectedTargetId = page.targetId
+  const tabIds = new Map<BrowserSessionPage, string>([[page, "tab-1"]])
+  let selectedTabId = "tab-1"
   const snapshot = () => ({
     tabs: pages.map((item) => ({
+      tabId: tabIds.get(item)!,
       targetId: item.targetId,
       title: item.title,
       url: item.url,
       loading: item.loading,
     })),
-    selectedTargetId,
+    selectedTabId,
   })
   const notify = () => {
     const next = snapshot()
@@ -85,12 +89,12 @@ function fakeSession(
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    selectedPage: () => pages.find((item) => item.targetId === selectedTargetId),
-    page: (targetId) => pages.find((item) => item.targetId === targetId),
-    select: (targetId) => {
-      events.push(`select:${targetId}`)
-      if (!pages.some((item) => item.targetId === targetId)) return false
-      selectedTargetId = targetId
+    selectedPage: () => pages.find((item) => tabIds.get(item) === selectedTabId),
+    page: (tabId) => pages.find((item) => tabIds.get(item) === tabId),
+    select: (tabId) => {
+      events.push(`select:${tabId}`)
+      if (![...tabIds.values()].includes(tabId)) return false
+      selectedTabId = tabId
       notify()
       return true
     },
@@ -100,14 +104,14 @@ function fakeSession(
     },
     newTab: async (url) => {
       events.push(`new-tab:${url ?? "default"}`)
-      return page
+      return { tabId: selectedTabId, page }
     },
-    replaceTab: async (targetId, url) => {
-      events.push(`replace-tab:${targetId}:${url ?? "current"}`)
-      return page
+    replaceTab: async (tabId, url) => {
+      events.push(`replace-tab:${tabId}:${url ?? "current"}`)
+      return { tabId, page }
     },
-    closeTab: async (targetId) => {
-      events.push(`close-tab:${targetId ?? "selected"}`)
+    closeTab: async (tabId) => {
+      events.push(`close-tab:${tabId ?? "selected"}`)
       return true
     },
     async settle() {},
@@ -118,12 +122,22 @@ function fakeSession(
     },
     addPage(nextPage) {
       pages.push(nextPage)
+      tabIds.set(nextPage, `tab-${tabIds.size + 1}`)
+      notify()
+    },
+    replacePage(tabId, nextPage) {
+      const index = pages.findIndex((item) => tabIds.get(item) === tabId)
+      if (index < 0) throw new Error(`Missing fake browser tab: ${tabId}`)
+      const previous = pages[index]!
+      pages[index] = nextPage
+      tabIds.delete(previous)
+      tabIds.set(nextPage, tabId)
       notify()
     },
   }
 }
 
-test("v2 app slot integrates live Chromium pages into the OpenCode tab strip", async () => {
+test("v2 app slot integrates live Electron pages into the OpenCode tab strip", async () => {
   const setup = await createTestRenderer({ width: 60, height: 16, screenMode: "alternate-screen" })
   setRendererCapabilities(setup.renderer, { kitty_graphics: true, rgb: true, unicode: "unicode" })
   const tab = createBrowserTabState()
@@ -317,22 +331,36 @@ test("v2 app slot integrates live Chromium pages into the OpenCode tab strip", a
     expect(integratedTabs).toContain("＋")
     expect(setup.captureCharFrame().split("\n")[1]).not.toContain("MDN Docs")
 
-    const secondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-target-2")
+    const secondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-tab-2")
     expect(secondBrowserTab).toBeDefined()
     if (!secondBrowserTab) throw new Error("Missing integrated browser tab")
     await setup.mockMouse.click(secondBrowserTab.x + 1, secondBrowserTab.y)
     await setup.flush()
-    expect(browserEvents).toContain("select:target-2")
-    expect(setup.renderer.root.findDescendantById("opencode-browser-address")).toHaveProperty(
-      "value",
-      "https://developer.mozilla.org",
-    )
+    expect(browserEvents).toContain("select:tab-2")
+    expect(
+      (setup.renderer.root.findDescendantById("opencode-browser-address") as InputRenderable | undefined)?.value,
+    ).toBe("https://developer.mozilla.org")
 
-    const closeSecondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-close-target-2")
+    const replacementPage = fakePage(browserEvents)
+    Object.assign(replacementPage, {
+      targetId: "target-3",
+      title: "MDN Docs recovered",
+      url: "https://developer.mozilla.org/en-US",
+    })
+    session.replacePage("tab-2", replacementPage)
+    await setup.flush()
+    expect(controller.status()).toMatchObject({ tabId: "tab-2", targetId: "target-3" })
+    expect(setup.renderer.root.findDescendantById("opencode-browser-tab-tab-2")).toBeDefined()
+    expect(setup.renderer.root.findDescendantById("opencode-browser-tab-target-3")).toBeUndefined()
+    expect(
+      (setup.renderer.root.findDescendantById("opencode-browser-address") as InputRenderable | undefined)?.value,
+    ).toBe("https://developer.mozilla.org/en-US")
+
+    const closeSecondBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-close-tab-2")
     expect(closeSecondBrowserTab).toBeDefined()
     if (!closeSecondBrowserTab) throw new Error("Missing integrated browser tab close button")
     await setup.mockMouse.click(closeSecondBrowserTab.x, closeSecondBrowserTab.y)
-    expect(browserEvents).toContain("close-tab:target-2")
+    expect(browserEvents).toContain("close-tab:tab-2")
 
     const newBrowserTab = setup.renderer.root.findDescendantById("opencode-browser-tab-new")
     expect(newBrowserTab).toBeDefined()
@@ -424,9 +452,10 @@ test("the delayed browser surface preserves address focus without writing tab lo
             <input id="delayed-address" ref={(value: InputRenderable) => (addressInput = value)} value="example.com" />
             <BrowserSurface
               context={context}
+              tabId="tab-1"
               page={page}
               tab={tab}
-              transitions={createBrowserViewTransitions()}
+              transitions={createBrowserPresentationTransitions()}
               restoreFocus={() => undefined}
               registerSurface={() => () => {}}
               shouldAutoFocus={() => !(addressInput?.focused ?? false)}
@@ -465,6 +494,9 @@ test("the delayed browser surface preserves address focus without writing tab lo
     expect(addressInput?.focused).toBe(true)
     expect(loadingWrites).toEqual([])
     expect(renderableOptions?.title).toBeUndefined()
+    expect(renderableOptions?.border).toEqual(["left", "right", "bottom"])
+    expect(renderableOptions?.onKeyDown).toBeUndefined()
+    expect(renderableOptions?.onPaste).toBeUndefined()
   } finally {
     setVisible(false)
     await setup.flush()
@@ -501,13 +533,16 @@ test("a browser surface reports a startup failure for target replacement", async
       () => (
         <BrowserSurface
           context={context}
+          tabId="tab-1"
           page={page}
           tab={tab}
-          transitions={createBrowserViewTransitions()}
+          transitions={createBrowserPresentationTransitions()}
           restoreFocus={() => undefined}
           registerSurface={() => () => {}}
           shouldAutoFocus={() => true}
-          onStartFailure={(failedPage, error) => failures.push({ page: failedPage as BrowserSessionPage, error })}
+          onStartFailure={(_tabId, failedPage, error) =>
+            failures.push({ page: failedPage as BrowserSessionPage, error })
+          }
           createRenderable={(renderer, options) => {
             const surface = new BoxRenderable(
               renderer,
@@ -516,7 +551,7 @@ test("a browser surface reports a startup failure for target replacement", async
             return Object.assign(surface, {
               async start() {
                 starts += 1
-                throw new Error("CDP Page.startScreencast timed out after 10000ms")
+                throw new Error("Electron Presentation start timed out after 10000ms")
               },
               async close() {},
               handleKeyPress() {},
@@ -532,7 +567,7 @@ test("a browser surface reports a startup failure for target replacement", async
     expect(failures).toHaveLength(1)
     expect(starts).toBe(2)
     expect(failures[0]?.page).toBe(page)
-    expect(failures[0]?.error).toEqual(new Error("CDP Page.startScreencast timed out after 10000ms"))
+    expect(failures[0]?.error).toEqual(new Error("Electron Presentation start timed out after 10000ms"))
   } finally {
     setup.renderer.destroy()
   }
@@ -567,16 +602,17 @@ test("a browser surface retries its Presentation before replacing the Shared Bro
       () => (
         <BrowserSurface
           context={context}
+          tabId="tab-1"
           page={page}
           tab={tab}
-          transitions={createBrowserViewTransitions()}
+          transitions={createBrowserPresentationTransitions()}
           restoreFocus={() => undefined}
           registerSurface={() => () => {}}
           shouldAutoFocus={() => true}
           onStarted={() => {
             started += 1
           }}
-          onStartFailure={(_failedPage, error) => failures.push(error)}
+          onStartFailure={(_tabId, _failedPage, error) => failures.push(error)}
           createRenderable={(renderer, options) => {
             const surface = new BoxRenderable(
               renderer,

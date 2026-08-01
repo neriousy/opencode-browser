@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenCode Browser Architecture"
+  short_description: "Guardrails for the shared Electron browser runtime"
+  default_prompt: "Use $opencode-browser-architecture to make this OpenCode browser change with one shared Electron runtime, correct domain boundaries, and scoped ownership."

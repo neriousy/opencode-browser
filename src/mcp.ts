@@ -1,34 +1,68 @@
-import type { TuiPluginApi } from "@opencode-ai/plugin/v1/tui"
+import type { Plugin } from "@opencode-ai/plugin/tui"
+import { Schema } from "effect"
+import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import {
-  CONTROLLER_MCP_MODE_SINGLE_PAGE,
-  CONTROL_ENDPOINT_ENV,
-  CONTROL_MCP_MODE_ENV,
-  CONTROL_MCP_NAME,
-  CONTROL_TOKEN_ENV,
-  DEVTOOLS_MCP_NAME,
-} from "./constants.js"
+import { CONTROL_ENDPOINT_ENV, CONTROL_MCP_NAME, CONTROL_TOKEN_ENV, DEVTOOLS_MCP_NAME } from "./constants.js"
 import type { BrowserControlServer } from "./control.js"
 
-const ownedMcpNames = new WeakMap<object, Set<string>>()
+export type McpLocation = {
+  readonly directory: string
+  readonly workspaceID?: string
+}
 
 export type LocalMcpConfig = {
-  type: "local"
-  command: string[]
-  environment?: Record<string, string>
-  enabled: true
-  timeout: number
+  readonly type: "local"
+  readonly command: readonly string[]
+  readonly environment?: Readonly<Record<string, string>>
+  readonly disabled: false
+  readonly timeout: {
+    readonly catalog: number
+  }
 }
 
 export type McpRegistration = {
-  name: string
-  config: LocalMcpConfig
+  readonly name: string
+  readonly config: LocalMcpConfig
+}
+
+const require = createRequire(import.meta.url)
+const DEVTOOLS_MCP_ENTRY = require.resolve("chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js")
+
+export const McpServer = Schema.Struct({
+  name: Schema.String,
+  status: Schema.Union([
+    Schema.Struct({ status: Schema.Literal("connected") }),
+    Schema.Struct({ status: Schema.Literal("pending") }),
+    Schema.Struct({ status: Schema.Literal("disabled") }),
+    Schema.Struct({ status: Schema.Literal("failed"), error: Schema.String }),
+    Schema.Struct({ status: Schema.Literal("needs_auth") }),
+    Schema.Struct({ status: Schema.Literal("needs_client_registration"), error: Schema.String }),
+  ]),
+})
+export type McpServer = typeof McpServer.Type
+
+export const McpListOutput = Schema.Struct({ data: Schema.Array(McpServer) })
+export type McpListOutput = typeof McpListOutput.Type
+
+const decodeMcpListOutput = Schema.decodeUnknownSync(McpListOutput)
+const McpServerNotFoundError = Schema.Struct({ _tag: Schema.Literal("McpServerNotFoundError") })
+const ErrorWithMessage = Schema.Struct({ message: Schema.String })
+const isMcpServerNotFoundError = Schema.is(McpServerNotFoundError)
+const isErrorWithMessage = Schema.is(ErrorWithMessage)
+const isErrorString = Schema.is(Schema.String)
+
+export function resolveBrowserMcpLocation(context: Plugin.Context): McpLocation {
+  const location = context.location ?? context.data.location.default()
+  return {
+    directory: location.directory,
+    ...(location.workspaceID === undefined ? {} : { workspaceID: location.workspaceID }),
+  }
 }
 
 export function browserMcpRegistrations(
   webSocketEndpoint: string,
   control: Pick<BrowserControlServer, "endpoint" | "token">,
-  options: { nodeCommand?: string; npxCommand?: string } = {},
+  options: { nodeCommand?: string } = {},
 ): McpRegistration[] {
   assertLoopbackWebSocketEndpoint(webSocketEndpoint)
   return [
@@ -39,11 +73,10 @@ export function browserMcpRegistrations(
         command: [options.nodeCommand ?? "node", fileURLToPath(new URL("./controller-mcp.js", import.meta.url))],
         environment: {
           [CONTROL_ENDPOINT_ENV]: control.endpoint,
-          [CONTROL_MCP_MODE_ENV]: CONTROLLER_MCP_MODE_SINGLE_PAGE,
           [CONTROL_TOKEN_ENV]: control.token,
         },
-        enabled: true,
-        timeout: 10_000,
+        disabled: false,
+        timeout: { catalog: 10_000 },
       },
     },
     {
@@ -51,37 +84,37 @@ export function browserMcpRegistrations(
       config: {
         type: "local",
         command: [
-          options.npxCommand ?? "npx",
-          "-y",
-          "chrome-devtools-mcp@1.6.0",
+          options.nodeCommand ?? "node",
+          DEVTOOLS_MCP_ENTRY,
           `--wsEndpoint=${webSocketEndpoint}`,
           "--experimentalPageIdRouting",
           "--no-usage-statistics",
           "--no-performance-crux",
         ],
-        enabled: true,
-        timeout: 30_000,
+        environment: {
+          CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",
+        },
+        disabled: false,
+        timeout: { catalog: 30_000 },
       },
     },
   ]
 }
 
-export async function addBrowserMcp(api: TuiPluginApi, registration: McpRegistration) {
-  const result = await api.client.mcp.add({ name: registration.name, config: registration.config })
-  if (result.error) throw new Error(`Failed to register ${registration.name}: ${formatError(result.error)}`)
-  const status = result.data?.[registration.name]
-  if (!status) throw new Error(`OpenCode did not return status for ${registration.name}`)
-  if (status.status === "connected") return
-  const detail = "error" in status ? `: ${status.error}` : ""
-  throw new Error(`${registration.name} is ${status.status}${detail}`)
-}
+export async function assertBrowserMcpNamesAvailable(
+  context: Plugin.Context,
+  location: McpLocation,
+  names: readonly string[],
+) {
+  let servers: McpListOutput
+  try {
+    servers = decodeMcpList(await context.client.mcp.list({ location: queryLocation(location) }))
+  } catch (error) {
+    throw new Error(`Failed to inspect existing MCP servers: ${formatError(error)}`, { cause: error })
+  }
 
-export async function assertBrowserMcpNamesAvailable(api: TuiPluginApi, names: readonly string[]) {
-  const result = await api.client.mcp.status()
-  if (result.error) throw new Error(`Failed to inspect existing MCP servers: ${formatError(result.error)}`)
-  const status = result.data ?? {}
-  const owned = ownedMcpNames.get(api.client)
-  const conflicts = names.filter((name) => status[name] !== undefined && !owned?.has(name))
+  const existing = new Set(servers.data.map((server) => server.name))
+  const conflicts = names.filter((name) => existing.has(name))
   if (conflicts.length) {
     throw new Error(
       `opencode-browser will not replace pre-existing MCP server${conflicts.length === 1 ? "" : "s"}: ${conflicts.join(", ")}`,
@@ -89,20 +122,58 @@ export async function assertBrowserMcpNamesAvailable(api: TuiPluginApi, names: r
   }
 }
 
-export function markBrowserMcpNameOwned(api: TuiPluginApi, name: string) {
-  let owned = ownedMcpNames.get(api.client)
-  if (!owned) {
-    owned = new Set()
-    ownedMcpNames.set(api.client, owned)
+export async function addBrowserMcp(
+  context: Plugin.Context,
+  location: McpLocation,
+  registration: McpRegistration,
+  signal?: AbortSignal,
+) {
+  const inputLocation = queryLocation(location)
+  try {
+    await context.client.mcp.add(
+      {
+        server: registration.name,
+        location: inputLocation,
+        config: registration.config,
+      },
+      signal ? { signal } : undefined,
+    )
+  } catch (error) {
+    throw new Error(`Failed to register ${registration.name}: ${formatError(error)}`, { cause: error })
   }
-  owned.add(name)
+
+  let servers: McpListOutput
+  try {
+    servers = decodeMcpList(await context.client.mcp.list({ location: inputLocation }, signal ? { signal } : undefined))
+  } catch (error) {
+    throw new Error(`Failed to inspect status for ${registration.name}: ${formatError(error)}`, { cause: error })
+  }
+
+  const server = servers.data.find((item) => item.name === registration.name)
+  if (!server) throw new Error(`OpenCode did not return status for ${registration.name}`)
+  if (server.status.status === "connected") return
+  const detail = "error" in server.status ? `: ${server.status.error}` : ""
+  throw new Error(`${registration.name} is ${server.status.status}${detail}`)
 }
 
-export async function disconnectBrowserMcps(api: TuiPluginApi, names: readonly string[], signal?: AbortSignal) {
+export async function removeBrowserMcps(
+  context: Plugin.Context,
+  location: McpLocation,
+  names: readonly string[],
+  signal?: AbortSignal,
+) {
   await Promise.all(
-    names.map(async (name) => {
-      const result = await api.client.mcp.disconnect({ name }, signal ? { signal } : undefined)
-      if (result.error) throw new Error(`Failed to disconnect ${name}: ${formatError(result.error)}`)
+    [...new Set(names)].map(async (name) => {
+      try {
+        await context.client.mcp.remove(
+          { server: name, location: queryLocation(location) },
+          signal ? { signal } : undefined,
+        )
+      } catch (error) {
+        if (!isMcpServerNotFoundError(error)) {
+          throw new Error(`Failed to remove ${name}: ${formatError(error)}`, { cause: error })
+        }
+      }
     }),
   )
 }
@@ -111,15 +182,28 @@ export function assertLoopbackWebSocketEndpoint(endpoint: string) {
   const url = new URL(endpoint)
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]" || url.hostname === "::1"
   if (url.protocol !== "ws:" || !loopback) {
-    throw new Error("Chromium DevTools endpoint must be an unencrypted loopback WebSocket URL")
+    throw new Error("Electron DevTools endpoint must be an unencrypted loopback WebSocket URL")
+  }
+}
+
+function queryLocation(location: McpLocation) {
+  return {
+    directory: location.directory,
+    ...(location.workspaceID === undefined ? {} : { workspace: location.workspaceID }),
+  }
+}
+
+function decodeMcpList(value: unknown): McpListOutput {
+  try {
+    return decodeMcpListOutput(value)
+  } catch (error) {
+    throw new Error("OpenCode returned an invalid MCP server list", { cause: error })
   }
 }
 
 function formatError(error: unknown) {
-  if (typeof error === "string") return error
-  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
-    return error.message
-  }
+  if (isErrorString(error)) return error
+  if (isErrorWithMessage(error)) return error.message
   try {
     return JSON.stringify(error)
   } catch {
