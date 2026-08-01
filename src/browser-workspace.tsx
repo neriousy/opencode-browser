@@ -8,6 +8,7 @@ import { BrowserSurface } from "./browser-surface.js"
 import { BrowserTabStrip } from "./browser-tab-strip.js"
 import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
 import { BrowserToolbar } from "./browser-toolbar.js"
+import { browserAddressValue } from "./browser-ui.js"
 import { BROWSER_MODE } from "./constants.js"
 import { createBrowserPresentationTransitions } from "./presentation.js"
 
@@ -59,7 +60,7 @@ export function BrowserWorkspace(props: {
   const focusAddress = () => {
     const input = currentAddressInput()
     if (!input || input.isDestroyed) return false
-    input.value = selectedPageState()?.url ?? props.controller.status().currentUrl
+    input.value = browserAddressValue(selectedPageState()?.url ?? props.controller.status().currentUrl)
     input.focus()
     input.selectAll()
     return true
@@ -71,7 +72,7 @@ export function BrowserWorkspace(props: {
   const cancelAddress = () => {
     const input = currentAddressInput()
     if (!input?.focused) return false
-    input.value = selectedPageState()?.url ?? props.controller.status().currentUrl
+    input.value = browserAddressValue(selectedPageState()?.url ?? props.controller.status().currentUrl)
     input.blur()
     focusBrowserSurface()
     return true

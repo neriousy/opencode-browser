@@ -3,6 +3,7 @@ import { CliRenderEvents, InputRenderable, type Renderable } from "@opentui/core
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import type { BrowserSessionPage } from "./browser-session.js"
 import type { BrowserTabController } from "./browser-tab.js"
+import { browserAddressValue } from "./browser-ui.js"
 
 export function BrowserToolbar(props: {
   readonly context: Context
@@ -11,7 +12,7 @@ export function BrowserToolbar(props: {
   readonly focusBrowserSurface: () => void
   readonly registerAddressInput: (input: InputRenderable) => () => void
 }) {
-  const [address, setAddress] = createSignal(props.state().url)
+  const [address, setAddress] = createSignal(browserAddressValue(props.state().url))
   const [editing, setEditing] = createSignal(false)
   let input: InputRenderable | undefined
   let releaseInput: (() => void) | undefined
@@ -35,7 +36,7 @@ export function BrowserToolbar(props: {
     try {
       const status = await props.controller.open(value)
       if (generation !== submissionGeneration || input?.isDestroyed) return
-      setAddress(status.currentUrl)
+      setAddress(browserAddressValue(status.currentUrl))
       input?.blur()
       props.focusBrowserSurface()
     } catch (error) {
@@ -47,7 +48,7 @@ export function BrowserToolbar(props: {
   }
 
   createEffect(() => {
-    const current = props.state().url
+    const current = browserAddressValue(props.state().url)
     if (!editing() && current !== address()) setAddress(current)
   })
   const onFocusedRenderable = (current: Renderable | null) => setEditing(current === input)

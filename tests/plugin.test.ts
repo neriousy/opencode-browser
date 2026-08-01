@@ -1,15 +1,18 @@
 import { describe, expect, test } from "bun:test"
 import type { Plugin } from "@opencode-ai/plugin/tui"
 import type { BrowserPageOptions } from "opentui-browser"
-import { CONTROL_MCP_NAME, DEVTOOLS_MCP_NAME } from "../src/constants.js"
+import { CONTROL_MCP_NAME, DEFAULT_BROWSER_URL, DEVTOOLS_MCP_NAME } from "../src/constants.js"
 import { callBrowserControl, startBrowserControlServer } from "../src/control.js"
 import { initializeBrowserPlugin, type BrowserPluginDependencies, type SharedBrowser } from "../src/plugin.js"
 
-function fakePage(events?: string[], targetId = "target-1") {
+function fakePage(events?: string[], targetId = "target-1", initialUrl = "https://example.com") {
+  let url = initialUrl
   return {
     targetId,
     title: "Example",
-    url: "https://example.com",
+    get url() {
+      return url
+    },
     loading: false,
     closed: false,
     presentation: {
@@ -17,7 +20,9 @@ function fakePage(events?: string[], targetId = "target-1") {
       async stop() {},
     },
     async setViewport() {},
-    async goto() {},
+    async goto(nextUrl: string) {
+      url = nextUrl
+    },
     async reload() {},
     async goBack() {
       return false
@@ -32,7 +37,7 @@ function fakePage(events?: string[], targetId = "target-1") {
     async close() {},
     onStateChange(listener: (state: { targetId: string; title: string; url: string; loading: boolean }) => void) {
       events?.push("page:state:subscribe")
-      listener({ targetId, title: "Example", url: "https://example.com", loading: false })
+      listener({ targetId, title: "Example", url, loading: false })
       return () => {
         events?.push("page:state:off")
       }
@@ -92,7 +97,11 @@ function fakeBrowser(
       pages.push(options ?? {})
       events.push("page:new")
       pageNumber += 1
-      const page = fakePage(events, pageNumber === 1 ? `target-${id}` : `target-${id}-${pageNumber}`)
+      const page = fakePage(
+        events,
+        pageNumber === 1 ? `target-${id}` : `target-${id}-${pageNumber}`,
+        options?.url ?? "about:blank",
+      )
       browserPages.push(page)
       for (const listener of listeners) listener({ type: "created", page })
       return page
@@ -153,6 +162,77 @@ function dependencies(
 }
 
 describe("TUI plugin initialization", () => {
+  test("reuses the bootstrap target through open while every new-tab command appends", async () => {
+    const events: string[] = []
+    const pages: BrowserPageOptions[] = []
+    const setup = fakeContext(events)
+    const runtime = await initializeBrowserPlugin(
+      setup.context,
+      dependencies(events, pages, {
+        startControlServer: (handlers) => startBrowserControlServer(handlers, { token: "secret" }),
+      }),
+    )
+
+    const initialTargetId = runtime.page.targetId
+    const opened = await callBrowserControl(runtime.control.endpoint, runtime.control.token, {
+      command: "open",
+      url: "https://www.youtube.com/watch?v=video",
+    })
+
+    expect(opened).toMatchObject({ targetId: initialTargetId, currentUrl: "https://www.youtube.com/watch?v=video" })
+    expect(pages).toEqual([{ url: DEFAULT_BROWSER_URL }])
+
+    const controlled = await callBrowserControl(runtime.control.endpoint, runtime.control.token, {
+      command: "new_tab",
+      requestId: "first-browser-control-tab",
+      url: "https://example.com/second",
+    })
+
+    expect(controlled).toMatchObject({ targetId: "target-1-2", currentUrl: "https://example.com/second" })
+    expect(pages).toEqual([{ url: DEFAULT_BROWSER_URL }, { url: "https://example.com/second" }])
+
+    await runtime.controller.newTab()
+    expect(pages).toEqual([
+      { url: DEFAULT_BROWSER_URL },
+      { url: "https://example.com/second" },
+      { url: DEFAULT_BROWSER_URL },
+    ])
+
+    await runtime.dispose()
+  })
+
+  test("keeps Browser Control new-tab commands additive from a pristine welcome page", async () => {
+    const events: string[] = []
+    const pages: BrowserPageOptions[] = []
+    const setup = fakeContext(events)
+    const runtime = await initializeBrowserPlugin(
+      setup.context,
+      dependencies(events, pages, {
+        startControlServer: (handlers) => startBrowserControlServer(handlers, { token: "secret" }),
+      }),
+    )
+
+    const withUrl = await callBrowserControl(runtime.control.endpoint, runtime.control.token, {
+      command: "new_tab",
+      requestId: "browser-control-tab-with-url",
+      url: "https://example.com/second",
+    })
+    expect(withUrl).toMatchObject({ targetId: "target-1-2", currentUrl: "https://example.com/second" })
+
+    const withoutUrl = await callBrowserControl(runtime.control.endpoint, runtime.control.token, {
+      command: "new_tab",
+      requestId: "browser-control-tab-without-url",
+    })
+    expect(withoutUrl).toMatchObject({ targetId: "target-1-3", currentUrl: DEFAULT_BROWSER_URL })
+    expect(pages).toEqual([
+      { url: DEFAULT_BROWSER_URL },
+      { url: "https://example.com/second" },
+      { url: DEFAULT_BROWSER_URL },
+    ])
+
+    await runtime.dispose()
+  })
+
   test("closes a partially acquired generation when listener installation fails", async () => {
     const events: string[] = []
     const pages: BrowserPageOptions[] = []

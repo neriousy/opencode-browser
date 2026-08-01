@@ -1,0 +1,71 @@
+name: Publish package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Verify release tag
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          test "${GITHUB_REF_NAME}" = "v${package_version}"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run release checks
+        run: bun run check
+
+      - name: Check out compatible OpenCode host
+        uses: actions/checkout@v6
+        with:
+          repository: neriousy/opencode
+          ref: 06e26d89ad0b06663fc4b34241f8661d170c2450
+          path: .release/opencode
+          persist-credentials: false
+
+      - name: Install OpenCode host dependencies
+        working-directory: .release/opencode
+        run: bun install --frozen-lockfile
+
+      - name: Verify packed package
+        run: bun run test:packed
+        env:
+          OPENCODE_REPO: ${{ github.workspace }}/.release/opencode
+
+      - name: Remove compatible OpenCode host
+        run: rm -rf "${GITHUB_WORKSPACE}/.release"
+
+      - name: Publish to npm
+        run: npm publish

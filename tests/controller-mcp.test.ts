@@ -3,6 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { createControllerMcpServer, executeControllerTool } from "../src/controller-mcp.js"
 
+const packageManifest = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as { version: string }
+
 describe("browser controller MCP", () => {
   test("controller output distinguishes stable tabId, current targetId, and Chrome's numeric pageId", async () => {
     const commands: unknown[] = []
@@ -134,9 +136,14 @@ describe("browser controller MCP", () => {
       await server.connect(serverTransport)
       await client.connect(clientTransport)
 
-      expect(client.getInstructions()).toContain("controller's new_tab and close_tab")
-      expect(client.getInstructions()).toContain("numeric pageId")
-      expect(client.getInstructions()).toContain("expectedUrl may be stale")
+      const instructions = client.getInstructions()
+      expect(client.getServerVersion()?.version).toBe(packageManifest.version)
+      expect(instructions).toContain("For any ordinary single-destination request, use open")
+      expect(instructions).toContain("Use new_tab only")
+      expect(instructions).toContain("Do not use new_tab merely")
+      expect(instructions).toContain("controller's new_tab and close_tab")
+      expect(instructions).toContain("numeric pageId")
+      expect(instructions).toContain("expectedUrl may be stale")
       const tools = (await client.listTools()).tools
       expect(tools.map((tool) => tool.name)).toEqual([
         "show",
@@ -148,6 +155,10 @@ describe("browser controller MCP", () => {
         "hide",
         "status",
       ])
+      expect(tools.find((tool) => tool.name === "open")?.description).toContain("Default navigation tool")
+      expect(tools.find((tool) => tool.name === "open")?.description).toContain("ordinary single-page requests")
+      expect(tools.find((tool) => tool.name === "new_tab")?.description).toContain("additional tracked browser tab")
+      expect(tools.find((tool) => tool.name === "new_tab")?.description).toContain("otherwise use open")
       expect(tools.find((tool) => tool.name === "select_tab")?.inputSchema).toMatchObject({
         properties: { tabId: { type: "string" } },
         required: ["tabId"],

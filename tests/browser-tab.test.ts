@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BrowserSession, BrowserSessionPage } from "../src/browser-session.js"
 import { createBrowserTabController, createBrowserTabState } from "../src/browser-tab.js"
+import { DEFAULT_BROWSER_URL } from "../src/constants.js"
 
 const TAB_ID = "browser-tab-1"
 
@@ -26,7 +27,10 @@ function singlePageSession(page: BrowserSessionPage, events: string[] = []): Bro
       events.push(`cycle:${direction}`)
       return page
     },
-    newTab: async () => ({ tabId: TAB_ID, page }),
+    newTab: async (url) => {
+      events.push(`newTab:${url ?? "default"}`)
+      return { tabId: TAB_ID, page }
+    },
     replaceTab: async (tabId, url) => {
       events.push(`replace:${tabId}:${url ?? "current"}`)
       return { tabId, page }
@@ -89,7 +93,8 @@ function controlledPage(input: {
 function setup() {
   const tab = createBrowserTabState()
   const urls: string[] = []
-  let pageUrl = "data:text/html,OpenCode%20Browser#opencode-browser"
+  const events: string[] = []
+  let pageUrl = DEFAULT_BROWSER_URL
   const controller = createBrowserTabController(
     tab,
     singlePageSession(
@@ -100,12 +105,14 @@ function setup() {
           pageUrl = url
         },
       }),
+      events,
     ),
     pageUrl,
   )
   return {
     tab,
     controller,
+    events,
     urls,
     setPageUrl(url: string) {
       pageUrl = url
@@ -188,6 +195,61 @@ describe("v2 browser tab controller", () => {
     expect(tab.snapshot()).toEqual({ open: true, active: true, loading: false })
   })
 
+  test("reuses the selected welcome page through open and keeps new-tab actions additive", async () => {
+    const result = setup()
+
+    await result.controller.open("https://www.youtube.com/watch?v=video")
+
+    expect(result.urls).toEqual(["https://www.youtube.com/watch?v=video"])
+    expect(result.events).toEqual([])
+
+    await result.controller.newTab("https://example.com/second")
+
+    expect(result.events).toEqual(["newTab:https://example.com/second"])
+  })
+
+  test("keeps Host Chrome new-tab actions append-only", async () => {
+    const result = setup()
+
+    await result.controller.newTab()
+
+    expect(result.urls).toEqual([])
+    expect(result.events).toEqual([`newTab:${DEFAULT_BROWSER_URL}`])
+  })
+
+  test("closes the browser workspace when its final tracked page is closed", async () => {
+    const result = setup()
+    result.controller.show()
+
+    await result.controller.closeTab()
+
+    expect(result.tab.snapshot()).toEqual({ open: false, active: false, loading: false })
+  })
+
+  test("does not let a slow final-tab close hide a newer tab", async () => {
+    const tab = createBrowserTabState()
+    const events: string[] = []
+    const page = controlledPage({ getUrl: () => DEFAULT_BROWSER_URL, async goto() {} })
+    let releaseClose = () => {}
+    const session: BrowserSession = {
+      ...singlePageSession(page, events),
+      closeTab: async () =>
+        new Promise<boolean>((resolve) => {
+          releaseClose = () => resolve(true)
+        }),
+    }
+    const controller = createBrowserTabController(tab, session, DEFAULT_BROWSER_URL)
+    controller.show()
+
+    const closing = controller.closeTab()
+    await Promise.resolve()
+    await controller.newTab("https://newer.example")
+    releaseClose()
+    await closing
+
+    expect(tab.snapshot()).toEqual({ open: true, active: true, loading: false })
+  })
+
   test("rejects local and active-content protocols before selecting the tab", async () => {
     const result = setup()
 
@@ -203,7 +265,7 @@ describe("v2 browser tab controller", () => {
 
     expect(result.controller.status()).toMatchObject({
       currentUrl: "https://devtools.example/changed",
-      expectedUrl: "data:text/html,OpenCode%20Browser#opencode-browser",
+      expectedUrl: DEFAULT_BROWSER_URL,
     })
   })
 

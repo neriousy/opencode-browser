@@ -107,7 +107,8 @@ behavior there; `Cmd-W` still closes the page.
 
 Returning to OpenCode hides the browser without closing Electron or its pages, so reopening is fast. **Remove browser
 tabs from strip** also hides every browser page item while keeping the runtime ready; `/browser` restores them.
-Closing the final tracked page creates a fresh welcome page.
+Closing the final tracked page closes the browser workspace. The session prepares an internal welcome page so reopening
+stays fast; Host Chrome presents it as **New tab** with an empty address instead of exposing its internal data URL.
 
 Popup windows are deliberately denied. Use `+` or the controller's `new_tab` tool when a new tracked page is
 required.
@@ -139,10 +140,11 @@ The control server exposes eight tools: `show`, `open`, `new_tab`, `list_tabs`, 
 
 For reliable agent automation:
 
-1. Use `list_tabs`, `new_tab`, or `open` to select the intended tracked page.
-2. Read its stable logical `tabId`, current CDP `targetId`, URL, and title.
-3. Call Chrome DevTools MCP `list_pages` and match the live page by URL/title.
-4. Use Chrome DevTools MCP's numeric `pageId` for page-scoped DevTools operations.
+1. Use `open` for an ordinary single-page request; it reuses the selected tab, including the initial welcome tab.
+2. Use `new_tab` only when the user requests an additional tab or the task must keep multiple pages open concurrently.
+3. Read its stable logical `tabId`, current CDP `targetId`, URL, and title.
+4. Call Chrome DevTools MCP `list_pages` and match the live page by URL/title.
+5. Use Chrome DevTools MCP's numeric `pageId` for page-scoped DevTools operations.
 
 `tabId`, `targetId`, and Chrome DevTools MCP's `pageId` are different identities:
 
@@ -272,5 +274,7 @@ Release verification:
 bun run check
 bun run test:packed
 bun run test:mcp
-npm publish --access public
 ```
+
+Publishing is tag-driven through `.github/workflows/publish.yml`. Set the package version, push `main`, then push the
+matching `v<version>` tag. GitHub reruns `check` and `test:packed` before publishing through npm trusted publishing.

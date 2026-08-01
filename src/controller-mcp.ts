@@ -23,7 +23,8 @@ const SHOW_TOOL = {
 } as const
 const OPEN_TOOL = {
   name: "open",
-  description: "Navigate the selected browser tab to an HTTP(S) URL and show the OpenCode Browser workspace.",
+  description:
+    "Default navigation tool. Reuse the selected tracked browser tab, navigate it to an HTTP(S) URL, and show the Browser workspace. Use this for ordinary single-page requests such as open, visit, search, watch, or play.",
   inputSchema: {
     type: "object" as const,
     properties: { url: { type: "string", minLength: 1, maxLength: MAX_CONTROL_URL_LENGTH } },
@@ -35,7 +36,7 @@ const TAB_TOOL_DEFINITIONS = [
   {
     name: "new_tab",
     description:
-      "Create and select a tracked browser tab. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
+      "Create an additional tracked browser tab and select it. Use only when the user explicitly asks for a new, additional, or separate tab, or when the task must keep multiple pages open concurrently; otherwise use open. requestId is a caller-generated idempotency key; reuse it when retrying the same request.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -158,7 +159,7 @@ export function createControllerMcpServer(endpoint: string, token: string) {
   const allowedTools = new Set<string>(CONTROL_TOOL_DEFINITIONS.map((tool) => tool.name))
 
   const server = new Server(
-    { name: "opencode-browser-controller", version: "0.4.0" },
+    { name: "opencode-browser-controller", version: "0.4.1" },
     {
       capabilities: { tools: {} },
       instructions: controllerInstructions(),
@@ -215,11 +216,11 @@ function decodeToolArguments<A>(decode: (input: unknown) => A, input: unknown): 
 }
 
 function controllerInstructions() {
-  return `These tools control the tracked browser tabs displayed in the OpenCode TUI Browser workspace. ${devtoolsGuidance()}`
+  return `These tools control the tracked browser tabs displayed in the OpenCode TUI Browser workspace. A selected tracked browser tab always exists. For any ordinary single-destination request, use open so the selected tab—including the initial welcome tab—is reused. Use new_tab only when the user explicitly requests another tab or the task must keep multiple pages open at the same time. Do not use new_tab merely because the destination differs from the selected page. ${devtoolsGuidance()}`
 }
 
 function devtoolsGuidance() {
-  return "Call Chrome DevTools MCP list_pages and match by URL/title, then pass its numeric pageId. Do not pass this controller's tabId or targetId as pageId. tabId is the stable OpenCode Browser identity used by select_tab and close_tab; targetId is current CDP metadata and can change when a failed page is recovered. URL/title matching is ambiguous when pages share both values; there is no deterministic targetId-to-pageId conversion. Use this controller's new_tab and close_tab tools for page lifecycle. expectedUrl may be stale after Chrome DevTools navigation."
+  return "Call Chrome DevTools MCP list_pages and match by URL/title, then pass its numeric pageId. Do not pass this controller's tabId or targetId as pageId. tabId is the stable OpenCode Browser identity used by select_tab and close_tab; targetId is current CDP metadata and can change when a failed page is recovered. URL/title matching is ambiguous when pages share both values; there is no deterministic targetId-to-pageId conversion. Chrome DevTools MCP must not create or close pages. Navigate the selected tracked page with this controller's open tool. Use this controller's new_tab and close_tab tools only to create an additional tracked page or close a tracked page. expectedUrl may be stale after Chrome DevTools navigation."
 }
 
 function assertControlEndpoint(endpoint: string) {

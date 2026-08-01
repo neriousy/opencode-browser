@@ -106,39 +106,40 @@ export function createBrowserTabController(
     if (!tabId || !page) throw new Error("No browser tab is selected")
     return { tabId, page }
   }
+  const open = async (url: string) => {
+    const normalized = normalizeBrowserUrl(url, ["http:", "https:"])
+    tab.show()
+    tab.setLoading(true)
+    const page = session.selectedPage()
+    if (!page) {
+      try {
+        const created = await session.newTab(normalized)
+        expectedUrls.set(created.tabId, normalized)
+        tab.setLoading(created.page.loading)
+        return status()
+      } catch (error) {
+        tab.setLoading(false)
+        throw error
+      }
+    }
+    const tabId = session.snapshot().selectedTabId
+    if (!tabId) throw new Error("No browser tab is selected")
+    expectedUrls.set(tabId, normalized)
+    try {
+      await page.goto(normalized)
+      return status()
+    } catch (error) {
+      tab.setLoading(false)
+      throw error
+    }
+  }
 
   return {
     show() {
       tab.show()
       return status()
     },
-    async open(url) {
-      const normalized = normalizeBrowserUrl(url, ["http:", "https:"])
-      tab.show()
-      tab.setLoading(true)
-      const page = session.selectedPage()
-      if (!page) {
-        try {
-          const created = await session.newTab(normalized)
-          expectedUrls.set(created.tabId, normalized)
-          tab.setLoading(created.page.loading)
-          return status()
-        } catch (error) {
-          tab.setLoading(false)
-          throw error
-        }
-      }
-      const tabId = session.snapshot().selectedTabId
-      if (!tabId) throw new Error("No browser tab is selected")
-      expectedUrls.set(tabId, normalized)
-      try {
-        await page.goto(normalized)
-        return status()
-      } catch (error) {
-        tab.setLoading(false)
-        throw error
-      }
-    },
+    open: (url) => open(url),
     async newTab(url) {
       const normalized = url === undefined ? initialUrl : normalizeBrowserUrl(url, ["http:", "https:"])
       tab.show()
@@ -168,7 +169,28 @@ export function createBrowserTabController(
       return status()
     },
     async closeTab(tabId) {
-      if (!(await session.closeTab(tabId))) throw new Error(`Browser tab not found: ${tabId ?? "selected"}`)
+      const before = session.snapshot()
+      const previousTab = tab.snapshot()
+      const closingTabId = tabId ?? before.selectedTabId
+      const closingFinalTab = before.tabs.length === 1 && before.tabs[0]?.tabId === closingTabId
+      const closedTab = closingFinalTab ? tab.close() : undefined
+      const restoreTab = () => {
+        if (!closedTab || tab.snapshot() !== closedTab || !previousTab.open) return
+        tab.show()
+        if (!previousTab.active) tab.hide()
+        if (previousTab.loading) tab.setLoading(true)
+      }
+      let closed: boolean
+      try {
+        closed = await session.closeTab(tabId)
+      } catch (error) {
+        restoreTab()
+        throw error
+      }
+      if (!closed) {
+        restoreTab()
+        throw new Error(`Browser tab not found: ${tabId ?? "selected"}`)
+      }
       await session.settle()
       return status()
     },

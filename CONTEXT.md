@@ -56,7 +56,12 @@ generation ID so stale disconnects and late work cannot mutate a newer generatio
 
 Browser Session owns explicit page lifecycle through Host Chrome and Browser Control. It observes pages created through
 the shared runtime API, but it does not implement popup adoption. New windows requested by page content are not a second
-tab-creation policy; use Browser Session or the controller's `new_tab` operation.
+tab-creation policy. Browser Control uses `open` for ordinary navigation and reserves `new_tab` for additional pages.
+Browser Control and Host Chrome new-tab actions are both append-only.
+
+Closing the final tracked page closes Host Chrome while Browser Session prepares a hidden replacement welcome page.
+Presentation code renders that internal page as **New tab** with an empty address and never displays its data URL in
+Host Chrome. Browser Control and DevTools may still report the underlying runtime URL.
 
 ## Runtime And Presentation
 

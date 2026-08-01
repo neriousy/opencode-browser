@@ -313,8 +313,8 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     expect(browserEvents).toContain("cycle:1")
     expect(browserEvents).toContain("cycle:-1")
     expect(browserEvents).toContain("reload")
-    expect(surfaceRenders).toBe(1)
-    expect(pushes).toBe(1)
+    expect(surfaceRenders).toBe(2)
+    expect(pushes).toBe(2)
     expect(routeReads).toBeGreaterThan(0)
 
     const secondPage = fakePage(browserEvents)
@@ -373,14 +373,14 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     tab.hide()
     await setup.flush()
     expect(setup.captureCharFrame().split("\n")[0]).toContain("OpenCode Docs")
-    expect(pops).toBe(1)
+    expect(pops).toBe(2)
 
     tab.show()
     await setup.flush()
     setCurrentRoute({ type: "home" })
     await setup.flush()
     expect(tab.snapshot().active).toBe(false)
-    expect(pops).toBe(2)
+    expect(pops).toBe(3)
 
     setCurrentRoute({ type: "session", sessionID: "session-1" })
     setTabsEnabled(false)
@@ -394,7 +394,7 @@ test("v2 app slot integrates live Electron pages into the OpenCode tab strip", a
     tab.hide()
     await setup.flush()
     expect(setup.captureCharFrame()).not.toContain("OpenCode Docs")
-    expect(pops).toBe(3)
+    expect(pops).toBe(4)
 
     tab.close()
     await setup.flush()

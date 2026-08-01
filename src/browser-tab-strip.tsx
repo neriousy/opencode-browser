@@ -4,6 +4,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createMemo, createSignal } from "solid-js"
 import type { BrowserSession } from "./browser-session.js"
 import type { BrowserTabController, BrowserTabState } from "./browser-tab.js"
+import { browserTabLabel } from "./browser-ui.js"
 
 type BrowserTabItem =
   | {
@@ -27,17 +28,6 @@ type BrowserTabItem =
       readonly select: () => void
       readonly close: () => void
     }
-
-function browserPageLabel(title: string, url: string): string {
-  const cleanTitle = title.replace(/[\u0000-\u001f\u007f]/gu, " ").trim()
-  if (cleanTitle) return cleanTitle
-  try {
-    const parsed = new URL(url)
-    return parsed.hostname || "New tab"
-  } catch {
-    return "New tab"
-  }
-}
 
 export function BrowserTabStrip(props: {
   readonly context: Context
@@ -108,7 +98,7 @@ export function BrowserTabStrip(props: {
       ? props.sessionSnapshot().tabs.map((item) => ({
           type: "browser",
           id: `browser:${item.tabId}`,
-          title: browserPageLabel(item.title, item.url),
+          title: browserTabLabel(item.title, item.url),
           active: props.snapshot().active && item.tabId === props.sessionSnapshot().selectedTabId,
           busy: item.loading || (props.snapshot().loading && item.tabId === props.sessionSnapshot().selectedTabId),
           attention: false,
